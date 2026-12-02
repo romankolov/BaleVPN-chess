@@ -1,23 +1,166 @@
-# Bale Chess architecture — planned integration, not yet implemented
+# Bale Chess architecture
 
-The headless Java module contains local game, protocol and connected-channel session primitives tested over in-memory loopback. A development Android module can attempt Bale authentication and inspect contacts, but is not connected to the match flow and cannot play games. The intended design is: the inviter is the existing client/caller, the acceptor is the server/host, and only the host owns the authoritative chesslib-backed game. Both peers connect via Bale signaling and the LiveKit SFU; there is no separate chess server and no claim of direct IP connectivity.
+Bale Chess is two modules plus the changes they need from the existing BaleVPN
+codebase:
 
-A game must start only after the call reports connected, a reliable app stream is ready, and hello/welcome complete. Keep the same roles on a rematch, swap colors, and use a new game ID. This behavior is implemented at the connected-channel session layer, but is not wired to actual Bale calls.
+| module | what it is | platforms |
+|--------|-----------|-----------|
+| `bale-chess/` | headless, pure-Java core: rules, protocol, sessions, contacts, chat, resume | plain JVM (Java 17 source level, Java 11 compatible), zero Android imports |
+| `bale-chess-app/` | Android application (Java UI on top of the core) | Android 7.0+ (API 24), Java 11 |
+| `lktunnel-rust/lktunnel` + `bale-vpn-android/rust/lktunnel-jni` | the existing reliable QUIC "app stream" and a small set of additive JNI exports | Rust / JNI |
 
-## Transport investigation
+The chess feature does **not** re-implement chess, and does not re-implement
+Bale. Legality, draw detection, SAN and PGN data come from
+`com.github.bhlangonijr:chesslib:1.3.7`. Authentication, contacts, call setup and
+media come from the existing BaleVPN stack.
 
-`LkTunnel::start_server` creates a `NatDispatcher` and starts the existing SOCKS5-specific QUIC acceptor. That is not appropriate for the no-egress requirement. `enable_socks5_server` opens a local proxy, also unnecessary. TUN attaches an IP bridge, and `'I'` frames are lossy IP traffic; neither provides an application byte stream. Raw `'Q'` frames are QUIC datagrams, not themselves a reliable application stream. The new app-only QUIC acceptor and bounded bidirectional stream/JNI bridge do not start NAT, TUN or SOCKS5 and do not change SSRF policy; they have passed native loopback tests. A prototype `NativeCallPort` uses the native managers and stream, but is not connected to the UI and has not been validated over a real Bale call. Existing SOCKS acceptor owns its accepted bidirectional streams and interprets them as proxy requests; it cannot just be used as a chess receiver.
+## 1. Why a call, and what rides on it
 
-The native call and handle lifecycle, session event pairing, auth expiry handling, channel replacement, and Android foreground service remain to be designed and tested against the actual JNI manager implementation.
+Two players must already be able to call each other in Bale. The **call acceptor
+(host) is the authority**: it owns the game, validates every move and publishes
+state. The **caller (joiner)** is a client that renders what the host says.
 
-## Contacts and privacy
+Inside the call, both sides open one bi-directional **application stream** on the
+QUIC tunnel that `lktunnel` already establishes for the call. That stream carries
+only the chess protocol (length-prefixed JSON). Audio/video, signaling, TUN,
+NAT, SOCKS5 and WebRTC are untouched — the chess app never enables any of them.
 
-The core requires explicit kind, stable identity, and callability. Unknown metadata is never considered callable; a decoded `UserEntity` alone does not establish callability. The existing native contacts path has not yet been extended and may not expose all needed data. Do not infer kind from a name. Until there is verified callability evidence, those rows stay non-invitable.
+```
+┌─────────────────────────── Android device A (host) ────────────────────────────┐
+│ ChessActivity ──▶ AppContainer ──▶ ChessSession ──▶ MatchSession(HOST)         │
+│                        │                  │              │                    │
+│                        │                  │              └─ GameServer ──▶ chesslib
+│                        │                  └─ CallPort ──▶ NativeCallPort       │
+│                        │                                     │  (JNI)          │
+│                        └─ ContactsService ◀── NativeContactSource ── Bale users RPC
+│                                                              │                 │
+│                                       NativeAppStream ◀─ app stream (QUIC)     │
+└────────────────────────────────────────────────────────────────────────────────┘
+```
 
-The LiveKit SFU relays the call and can access media-carrier plaintext. Existing QUIC uses self-signed certificates without an authenticated trust anchor, so it does not protect against an active SFU man-in-the-middle. Do not send secrets in chat. Never log phone numbers, OTPs, tokens, or private keys. No real-session or privacy guarantee is established by the loopback channel.
+## 2. Core packages (`bale-chess/src/main/java/ai/bale/chess`)
 
-## Session lifecycle and limits
+| package | responsibility |
+|---------|----------------|
+| `chess/` | `ChessGame` (thin wrapper over chesslib: FEN load/copy, legal moves, UCI validation, SAN, status), `GameServer` (authoritative per-match game: turn checks, ply checks, hash checks, forced draw/resign), `Pgn` (export) |
+| `model/` | `GameSnapshot`, `PlayerColor`, `Winner`, `ResultReason` — the immutable state that crosses the wire and the UI |
+| `protocol/` | `FrameCodec` (4-byte BE framing), `ProtocolCodec` (envelope), `ProtocolMessage`, `MessageType`, `Codes`, `SnapshotCodec` (strict explicit JSON mapping), `SequenceTracker`, `ChatCodec` |
+| `transport/` | ports and in-memory implementations: `ByteStream`, `FramedChannel`, `ReliableChannel`, `LoopbackByteStream`, `LoopbackChannel` |
+| `session/` | `ChessSession` (call/invitation flight), `MatchSession` (handshake, moves, state, draw/rematch, heartbeat), `SnapshotValidator`, `IncomingInvitation`, `ResumeStore`, `AuthPort`, `AuthUser`, `CallPort` |
+| `contacts/` | `ContactsService` + `ContactSource`: classification of contacts into invitable players vs everything else |
+| `chat/` | `ChatService`: sanitization, rate limit, 200-message history |
+| `loopback/` | two-instance harness used by tests and the demo task |
 
-`MatchSession` accepts an already-connected `ReliableChannel` and the authenticated remote peer ID supplied by its caller. It does not authenticate the wire-level hello on its own; the call integration must bind the channel to the Bale peer. Mutations and listener callbacks run serially on a daemon executor; the UI must marshal callbacks to the main thread. Hosts validate all moves with chesslib and publish snapshots. `ResumeStore` keeps unfinished host games in memory for ten minutes, keyed by game ID and bound to the authenticated remote peer ID; it does not survive process death, persist chat, or reconnect a call. The receiving peer verifies snapshot FEN/hash against replayed move history. Loopback tests cover the basic flow, not the security or performance of a real transport.
+### Authority & validation
 
-`InvitationController` is a prototype that checks candidates against the core contact list, accepts/declines known callers, limits outgoing call attempts, times out pending invitations, and starts `MatchSession` after a connected channel. It uses a fake call port in tests only. Its `CallPort` currently identifies events only by peer, not call generation: a real adapter must drain stale native events before reusing the controller for a call to the same peer. The controller cannot establish a Bale call by itself.
+* One `GameServer` per match, on the host only.
+* `GameServer.applyMove(actor, expectedPly, uci, claimedFen, claimedHash)`:
+  1. rejects when the game is over,
+  2. rejects `ply != currentPly + 1`,
+  3. rejects an actor that is not the side to move,
+  4. validates with chesslib (`doMove(…, true)`) on a *copy*, and only then
+     commits,
+  5. compares the claimed FEN/hash and rejects `HASH_MISMATCH` instead of
+     accepting a divergent position.
+* The joiner validates every host snapshot (`SnapshotValidator`): envelope game
+  id, FEN legality, `ply` vs history length, turn/check consistency, state hash.
+  An invalid snapshot ends the session; the local board is never forced.
+* Rematch: colours swap, a new game id is generated, the call stays up.
+
+### Contacts and eligibility
+
+Contacts are a core responsibility, not UI logic. `ContactsService` consumes
+`ContactSource.RawContact`s and produces `Contact` rows:
+
+* Only `USER + CALLABLE` with a durable identity becomes an `InviteCandidate`.
+* Groups, channels, bots, blocked entities, entities without a stable identity
+  and entities with unknown callability are still listed (greyed) with a
+  machine-readable reason: `GROUP_NOT_PLAYER`, `CHANNEL_NOT_PLAYER`,
+  `BOT_NOT_SUPPORTED`, `BLOCKED`, `MISSING_STABLE_IDENTITY`,
+  `CALLABILITY_UNKNOWN`, `UNKNOWN_ENTITY`.
+* The authenticated user is filtered out.
+* Duplicate metadata is merged conservatively: a non-user record wins, so a
+  group can never become invitable because another page repeated it as a user.
+* **Nothing is inferred from a display name.** Callability comes from the wire
+  (private-peer identity material).
+* Infinite scroll is core pagination (`refresh()` / `loadMore()` /
+  `isExhausted()` / cursor), with duplicate-cursor protection.
+
+## 3. Sessions
+
+`ChessSession` owns the call lifecycle for the app: `invite`, incoming
+admission, ring timeout (45 s), invite rate limit (5 s), transitions to
+`CONNECTING`, creation of `MatchSession` when the app stream is up, and
+teardown. It is deliberately transport-agnostic: it only knows `CallPort`
+(place/discard call, admission, connected-with-channel events) and `AuthPort`.
+
+`MatchSession` owns the protocol session: hello/welcome handshake, move
+validation and forwarding, authoritative state publication, reject handling,
+draw/rematch, chat, heartbeat (`ping`/`pong`), sequence tracking and resume.
+All its callbacks are delivered on a single worker thread, so callers do not need
+their own synchronization.
+
+`MatchSession` never trusts the transport on its own: the same code path is used
+for the loopback channel and for the QUIC app stream.
+
+## 4. Android layers (`bale-chess-app`)
+
+| layer | file | notes |
+|-------|------|-------|
+| JNI call adapter | `NativeCallPort.java` | maps `CallPort` onto the existing `ClientTunnelManager`/`ServerTunnelManager` (`LkManagerNative`), wraps the connected tunnel's app stream in `FramedChannel`, and maps admission decisions back to accept/reject/ignore |
+| JNI byte stream | `NativeAppStream.java` | `ByteStream` over `lktunnel-jni` `open_app_stream`/`send`/`recv`/`close`; buffers partial chunks |
+| JNI contacts | `NativeContactSource.java` | `ContactSource` over the new `nativeListContactEntries` export (decoded user metadata, access-hash-backed callability) |
+| application graph | `AppContainer.java` | owns auth, signaling handle, `ContactsService`, `NativeCallPort`, `ChessSession`, `ResumeStore`; forwards core callbacks to the UI on the main thread |
+| UI presenters | `ui/GamePresenter.java`, `ui/ContactsPresenter.java` | pure Java, no Android imports, unit-tested on the JVM; selection, legal-target computation, explicit promotion picker, status/chat/contacts rendering decisions |
+| board | `ChessBoardView.java` | renders FEN, selection, legal targets, last move; reports square taps only |
+| screens/lifecycle | `ChessActivity.java` | sign-in, contacts, game screen; rotation-safe because the session lives in the `Application` container |
+| background | `ChessCallService.java` | foreground service (generic, content-free notification) while a call is live |
+
+The UI never computes legality or eligibility itself: the presenters ask the
+core (`ChessGame.legalMovesUci`, `ContactsService.allContacts`), and the host
+remains the only authority.
+
+## 5. Changes to the existing BaleVPN code (additive only)
+
+* `lktunnel` (`app_stream.rs`): the app stream now carries **raw ordered bytes**
+  instead of its own length-prefixed frames, with a documented 8 KiB chunk size.
+  Framing moved up to the chess core, so the two peers see one consistent
+  protocol and the Rust layer stays framing-agnostic. Existing tests were
+  rewritten for the new (simpler) contract; no other VPN behaviour changed.
+* `bale-signaling`: added `BaleSignaling::list_contact_entries(…)` returning
+  peer + display name + decoded kind + callability, using the same cached
+  contact list as `list_contacts`. Existing trait and API untouched.
+* `lktunnel-jni`: added `nativeListContactEntries` (with `NativeContactEntry` /
+  `NativeContactEntryPage`), and exported the app-stream functions used by the
+  chess adapter. `BaleAuthNative` was made public so Java application code can
+  call the existing stateless auth RPCs.
+* Android build: `bale-vpn-android/settings.gradle.kts` already includes
+  `:bale-chess` and `:bale-chess-app`; the chess app reuses the VPN module's
+  `cargoBuild` for its `.so`, and can skip it with
+  `-Pbale.chess.skipNative=true` for host-only unit tests.
+
+Nothing in the VPN code path reads, writes or gates on chess state.
+
+## 6. Threading
+
+| thread | work |
+|--------|------|
+| UI thread | view updates only; intents are forwarded to core futures |
+| `bale-chess-session` | `ChessSession` state machine (single-threaded executor) |
+| `bale-chess-dial` | `CallPort.placeCall` (blocking JNI) |
+| `bale-chess-match` | `MatchSession` message processing and publication |
+| `bale-chess-framed-reader` | blocking stream reads → frames |
+| `bale-chess-app` | container work: connect, whoami, contact fetches |
+| tokio (native) | signaling, QUIC/TLS, app stream |
+
+## 7. Security and privacy posture
+
+* One authoritative game per match, host-validated moves, sequence tracking,
+  strict snapshot validation, size-capped frames, strict JSON typing.
+* No new listening sockets: the app stream lives inside the existing call; the
+  chess app binds nothing, and never enables TUN/NAT/SOCKS5.
+* No secrets in logs/notifications/commits: tokens live in the existing
+  `JavaTokenStore`; the UI shows display names, never phone numbers; the
+  foreground notification only says "Chess call in progress".
+* SSRF filtering and existing transport hardening are untouched.
+* Chat is plain text, length-capped, rate-limited and sanitized; no HTML/BBCode.

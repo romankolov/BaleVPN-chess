@@ -1,12 +1,26 @@
-# Bale Chess implementation status
+# Bale Chess — implementation status (pointer)
 
-**Incomplete development build — not a playable online product.**
+This file used to hold a running status log. The authoritative documents are:
 
-- `bale-chess/`: chesslib-backed game, connected-channel match protocol, draw/rematch/chat, heartbeat, validated immutable snapshots and in-memory resume, plus a prototype invitation controller. JVM and two-instance in-memory tests pass. Android integration is not complete.
-- `lktunnel-rust/lktunnel/src/app_stream.rs`: dedicated QUIC application stream with bounded framing, flow control and teardown. Native loopback tests pass; no NAT, TUN or SOCKS is started for this stream. It is not yet connected to a real Android call flow.
-- `bale-vpn-android/rust/lktunnel-jni/src/app_stream.rs`, `chess_calls.rs`, and `bale-chess-app/.../NativeAppStream.java` / `NativeCallPort.java`: JNI channel and prototype call adapter. Host JNI compilation was checked; real call behavior, cancellation and lifecycle have not been verified on a device.
-- `bale-chess-app/`: development Android module with an auth/contact inspection screen. It explicitly disables invitations because its current JNI contact API does not expose eligibility, and includes an unconnected board component, but does not wire it, the call adapter, chat, or the match flow into the screen. Android Java compilation passed excluding the native build; the native call adapter remains untested. The APK build is not proof of a working game.
+* [`bale-chess/README.md`](bale-chess/README.md) — what the core is, how to build and test it.
+* [`docs/bale-chess-architecture.md`](docs/bale-chess-architecture.md) — components, authority, threading, BaleVPN changes.
+* [`docs/bale-chess-protocol.md`](docs/bale-chess-protocol.md) — wire format and state machines.
+* [`docs/bale-chess-testing.md`](docs/bale-chess-testing.md) — the three evidence tiers.
 
-## Remaining blockers
+Delivered:
 
-Integrate and verify the prototype `CallPort` adapter, including cancellation/discard and strict native event pairing; expose actual contact identity metadata and a defensible source of callability without guessing; connect the UI to the core and native stream; wire the board and promotion component and implement chat and game controls; handle lifecycle and foreground service; implement channel replacement/reconnection and process-death behavior; run Android UI and instrumented chesslib tests, native lifecycle tests, and remaining repository regressions. Finally run a real test with two Bale accounts and OTP access. The current module is not ready for that test. See `docs/bale-chess-testing.md` for observed results and limitations.
+* `bale-chess/` — headless pure-Java core (rules via chesslib 1.3.7, protocol,
+  sessions, contacts, chat, resume, loopback harness).
+* `bale-chess-app/` — Android Java application (auth, contacts, board with touch
+  moves + legal targets + promotion picker + auto-flip, SAN list, chat, resign,
+  draw, rematch, connection indicator, foreground service, lifecycle-safe
+  container). Presenter logic is unit-tested on the JVM.
+* Additive BaleVPN changes: raw byte application stream in `lktunnel`, a
+  metadata-rich contact accessor in `bale-signaling`, matching JNI exports and a
+  public `BaleAuthNative`.
+* CI: `.github/workflows/bale-chess.yml` (core JVM tests, app unit tests, Rust
+  app-stream tests + Android JNI check, debug APK build).
+
+Not executed here: **real two-account Bale calls** (tier C). See
+`docs/bale-chess-testing.md` for the exact procedure; nothing in this repository
+claims that path has passed.

@@ -110,7 +110,7 @@ jobs:
         run: |
           python3 - <<'PY'
           import glob, xml.etree.ElementTree as ET
-          for path in glob.glob('bale-chess-app/build/test-results/testDebugUnitTest/*.xml'):
+          for path in glob.glob('../bale-chess-app/build/test-results/testDebugUnitTest/*.xml'):
               try:
                   root = ET.parse(path).getroot()
               except Exception:
@@ -129,7 +129,7 @@ jobs:
           name: bale-chess-app-test-reports
           path: |
             bale-chess-app/build/reports/tests/testDebugUnitTest
-            app-tests.log
+            bale-vpn-android/app-tests.log
           if-no-files-found: ignore
 
   rust-app-stream:
@@ -165,13 +165,13 @@ jobs:
             done
             exit "$status"
           fi
-      # Cross-check the merged JNI shim (including the chess app-stream and
-      # contact-metadata exports) for the Android target.
-      - name: Check the JNI shim for Android
+      # Type-check the chess JNI surface (app stream + contact metadata) on
+      # the host target. Cross-compiling it for Android is the APK job's job.
+      - name: Check the JNI shim
         working-directory: bale-vpn-android/rust
         run: |
           set +e
-          cargo check --target aarch64-linux-android -p lktunnel-jni 2>&1 | tee jni-check.log
+          cargo check -p lktunnel-jni --lib 2>&1 | tee jni-check.log
           status=${PIPESTATUS[0]}
           if [ "$status" -ne 0 ]; then
             tail -n 30 jni-check.log | while IFS= read -r line; do

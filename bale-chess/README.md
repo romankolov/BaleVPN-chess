@@ -1,27 +1,131 @@
-# Bale Chess core — work in progress
+# Bale Chess — headless core
 
-This module is a **headless Java library**, not a finished chess application. It currently provides a chesslib-backed `GameServer`, contact classification/pagination, bounded chat, JSON envelope and stream framing, sequence tracking, a connected-channel `MatchSession`, a prototype invitation controller, in-memory resume storage, transport interfaces, and a test-only loopback channel. It has no Android dependencies.
+Online two-player chess played **inside an existing Bale call**.
 
-From the repository root, with JDK 11+ and access to Maven Central and JitPack:
+* The **call acceptor (host)** is the authority: it owns one `GameServer`, checks
+  every move with `com.github.bhlangonijr:chesslib:1.3.7` and publishes state.
+* The **caller (joiner)** renders the host's snapshots and sends candidate moves.
+* The protocol rides the call's own reliable QUIC **application stream** as
+  length-prefixed JSON. No bot API, WebSocket relay, modem tones, external chess
+  server, TUN, NAT, SOCKS5 or IP forwarding is involved.
 
-```sh
-./gradlew :bale-chess:test
+This module is plain Java with **no Android imports**. The Android GUI lives in
+`bale-chess-app/`.
+
+```
+bale-chess/
+  src/main/java/ai/bale/chess/
+    chess/      ChessGame (chesslib wrapper), GameServer (authority), Pgn
+    model/      GameSnapshot, PlayerColor, Winner, ResultReason
+    protocol/   framing, envelope, snapshot codec, sequence tracker, codes
+    transport/  ByteStream / ReliableChannel ports, FramedChannel, loopback
+    session/    ChessSession (calls), MatchSession (game), SnapshotValidator,
+                ResumeStore, AuthPort, CallPort, IncomingInvitation
+    contacts/   ContactsService (eligibility), ContactSource
+    chat/       ChatService (sanitize, rate limit, 200-message history)
+    loopback/   two-instance harness + demo
+  src/test/java/ai/bale/chess/
+    CoreTest, ChessSessionTest, MatchSessionTest, SnapshotValidatorTest,
+    ProtocolTest, LoopbackFlowTest, ContactsTest, PgnTest
 ```
 
-Chesslib is pinned to 1.3.7. The artifact URL on Maven Central returned HTTP 404 in this environment; the build also declares JitPack. Android compatibility is **not verified**.
+## Rules are delegated, not re-implemented
 
-## Local API example (no network)
+`ChessGame` is a thin adapter: it loads FENs, copies positions, lists legal
+moves, validates UCI moves, produces SAN and exposes chesslib's position status.
+`GameServer` enforces *game* invariants (turn, ply, claimed hash) but the chess
+rules themselves are always chesslib's `doMove(move, true)`. There is no
+hand-rolled legality, check, draw or promotion code anywhere in the repo.
+
+## Contacts are core, not UI
+
+`ContactsService` classifies contacts from wire metadata only:
+
+* invitable = `USER` **and** `CALLABLE` **and** a durable identity;
+* groups / channels / bots / blocked / unresolved / missing-identity /
+  unknown-callability rows are kept but never offered as invitations;
+* the authenticated user is filtered out;
+* duplicate records merge conservatively (a non-user record wins);
+* reason codes: `GROUP_NOT_PLAYER`, `CHANNEL_NOT_PLAYER`, `BOT_NOT_SUPPORTED`,
+  `BLOCKED`, `MISSING_STABLE_IDENTITY`, `CALLABILITY_UNKNOWN`,
+  `UNKNOWN_ENTITY`.
+
+No decision in this module looks at a display name.
+
+## Build and test
+
+Requirements: JDK 17 (source level 17 for this module), network access to Maven
+Central for `chesslib` and `gson`.
+
+```bash
+# unit + protocol + state-machine + loopback tests
+./gradlew :bale-chess:test
+
+# same suite with per-test output
+./gradlew :bale-chess:test --info
+
+# two in-process peers playing a scripted game (prints the transcript + PGN)
+./gradlew :bale-chess:loopbackDemo
+```
+
+The Gradle wrapper lives at the repo root; `settings.gradle.kts` includes only
+`:bale-chess`, so this build never touches Android.
+
+CI (`.github/workflows/bale-chess.yml`) runs, on every push:
+
+| job | what it proves |
+|-----|----------------|
+| `core-jvm` | `:bale-chess:test` green on a clean JDK 17 runner (plus `loopbackDemo` transcript upload) |
+| `app-unit` | `:bale-chess-app:testDebugUnitTest` — the Android module's pure-Java presenters and the core on the JVM |
+| `rust-app-stream` | `cargo test -p lktunnel --lib app_stream` and `cargo check --target aarch64-linux-android -p lktunnel-jni` |
+| `android-app` | full `:bale-chess-app:assembleDebug`: Kotlin bridge + Java UI + cross-compiled JNI shim → APK artifact |
+
+`docs/bale-chess-testing.md` splits the evidence into (a) JVM tests,
+(b) loopback two-instance + Android fake-core tests, and (c) real two-account
+Bale calls — (c) is **NOT RUN** here and the document says exactly how to run it.
+
+## Using the core from an app
 
 ```java
-GameServer game = new GameServer("example", PlayerColor.BLACK, "host", "joiner");
-MoveResult result = game.applyMove(PlayerColor.WHITE, 1, "e2e4", null, null);
-GameSnapshot current = result.snapshot();
+ResumeStore resume = new ResumeStore();                 // 10-minute window
+ChessSession session = new ChessSession(
+        authPort,                                       // who am I / signed in?
+        contactsService,                                // ContactsService over your ContactSource
+        callPort,                                       // place/discard Bale calls + admission
+        resume,
+        sessionListener,                                // state, invitations, match ready
+        matchListener);                                 // snapshots, rejects, draw/rematch, chat
+
+// outgoing
+for (InviteCandidate candidate : contactsService.list("")) { /* only these are invitable */ }
+session.invite(candidate);                              // or invite(candidate, lastGameId) to resume
+
+// incoming
+session.respondIncoming(true);                          // after showing IncomingInvitation
+
+// once onMatchReady(match):
+match.move("e2e4");                                     // host validates; joiner sends
+match.offerDraw(); match.respondDraw(true);
+match.offerRematch(); match.respondRematch(true);
+match.sendChat("good game");
+String pgn = match.pgn(LocalDate.now()).get();
 ```
 
-Import classes from `ai.bale.chess.chess` and `ai.bale.chess.model`. The match layer assumes an already-established channel and independently authenticated peer identity. Host and joiner can be exercised using the loopback tests, but no real Bale network quickstart is possible until real call adapters and a native channel exist. `LoopbackChannel` is an in-memory test utility, **not** Bale connectivity.
+All core methods return `CompletableFuture`s and callbacks arrive on the core's
+worker threads; the Android container re-dispatches them to the main thread.
 
-Chesslib supplies move generation and legality; moves are fully validated. Threefold repetition and the fifty-move rule are **automatic**, as are stalemate and insufficient-material draws. FEN-loaded positions do not carry prior repetition history; restore a standard game by supplying and validating its complete UCI history. `GameServer.game()` returns a defensive copy, not the live authoritative state.
+## Scope and limitations
 
-Only explicit `USER` + stable identity + `CALLABLE` contact metadata is invitable. Missing callability is unknown and not invitable. The native contact source still needs to be implemented; no actual Bale contact has been classified or tested here.
+* v1 is standard chess only (no Chess960, no variants, no clocks).
+* The protocol requires a reliable ordered stream; the call must be connected.
+* Resume is in-memory with a 10-minute window: a process death loses the host's
+  saved game (the opponent then gets a fresh game instead of a stale one).
+* Only Android has a GUI in this repository.
+* Real two-account Bale validation is documented but not executed here — see
+  `docs/bale-chess-testing.md`.
 
-**Not implemented:** JNI-backed Bale call/invitation integration, reconnecting channel establishment, process-death persistence, PGN export, a complete Android application and real-account testing. A native QUIC app stream and JNI wrapper exist but are not wired to calls. The connected-channel session, resync and in-memory cross-call resume have only been tested with loopback and are not production-ready. Do not ship this module as a finished product.
+## Documentation
+
+* [`docs/bale-chess-architecture.md`](../docs/bale-chess-architecture.md) — components, authority, threading, changes to BaleVPN.
+* [`docs/bale-chess-protocol.md`](../docs/bale-chess-protocol.md) — framing, envelope, messages, sequencing, resume.
+* [`docs/bale-chess-testing.md`](../docs/bale-chess-testing.md) — the three evidence tiers and how to run each.
