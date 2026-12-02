@@ -65,6 +65,11 @@ jobs:
                           print(f"::error::{case.get('classname')}.{case.get('name')}: {detail}")
           PY
 
+      # Two in-process peers play a scripted game (in-memory call network —
+      # this is NOT Bale connectivity). Keeps the demo task from rotting.
+      - name: Loopback two-instance transcript
+        run: ./gradlew :bale-chess:loopbackDemo --no-daemon --console=plain --quiet 2>&1 | tee loopback-demo.log
+
       - name: Upload test reports
         if: always()
         uses: actions/upload-artifact@v4
@@ -73,6 +78,7 @@ jobs:
           path: |
             bale-chess/build/reports/tests/test
             build.log
+            loopback-demo.log
           if-no-files-found: ignore
 
   app-unit:
@@ -220,10 +226,11 @@ jobs:
         run: command -v cargo-ndk >/dev/null || cargo install cargo-ndk --locked
       # Builds the JNI shim for all packaged ABIs and then the chess APK,
       # which is the compile oracle for the Java/Kotlin UI as well.
-      - name: Assemble debug APK
+      - name: Assemble debug APK (and compile instrumented tests)
         run: |
           set +e
-          ./gradlew :bale-chess-app:assembleDebug --no-daemon --console=plain --stacktrace 2>&1 | tee apk.log
+          ./gradlew :bale-chess-app:assembleDebug :bale-chess-app:assembleDebugAndroidTest \
+            --no-daemon --console=plain --stacktrace 2>&1 | tee apk.log
           status=${PIPESTATUS[0]}
           if [ "$status" -ne 0 ]; then
             grep -E "e: |error:|FAILED|Caused by|Execution failed|^[^ ]+\.(java|kt|rs):[0-9]+" apk.log \

@@ -116,6 +116,17 @@ for the loopback channel and for the QUIC app stream.
 | screens/lifecycle | `ChessActivity.java` | sign-in, contacts, game screen; rotation-safe because the session lives in the `Application` container |
 | background | `ChessCallService.java` | foreground service (generic, content-free notification) while a call is live |
 
+### Lifecycle and "ViewModel" role
+
+AndroidX `ViewModel` is deliberately **not** used. Its job — keeping call/game
+state alive across activity recreation — is done by the process-scoped
+`AppContainer` on `Application`, which is strictly stronger: it survives
+rotation *and* activity replacement, and it also owns the foreground service
+lifetime. The per-screen state that a ViewModel would normally hold (selection,
+promotion picker, chat list, contacts query) lives in the two presenters, which
+are plain Java classes re-created from the container's current match/snapshot on
+attach. Fragments and Navigation are not used: one activity, three screens.
+
 The UI never computes legality or eligibility itself: the presenters ask the
 core (`ChessGame.legalMovesUci`, `ContactsService.allContacts`), and the host
 remains the only authority.
