@@ -27,8 +27,8 @@ Continuous integration: `.github/workflows/bale-chess.yml` (workflow
 
 | field | value |
 |-------|-------|
-| workflow run | [`Bale Chess` #46994625981](https://github.com/romankolov/BaleVPN-chess/actions/runs/46994625981) |
-| branch | `arena/7f2e913f-balevpn-chess` |
+| workflow run | [`Bale Chess` #46995753654](https://github.com/romankolov/BaleVPN-chess/actions/runs/46995753654) |
+| branch | `arena/7f2e913f-balevpn-chess` (later commits touch documentation only) |
 | `core-jvm` | ✅ success — `:bale-chess:test` + `:bale-chess:loopbackDemo` transcript |
 | `app-unit` | ✅ success — `:bale-chess-app:testDebugUnitTest` |
 | `rust-app-stream` | ✅ success — `cargo test -p lktunnel --lib app_stream`, `cargo check -p lktunnel-jni` |
