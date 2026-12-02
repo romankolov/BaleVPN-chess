@@ -123,6 +123,15 @@ object BaleSignalingNative {
      *  adds the match as a side effect of search — search is
      *  not non-mutating. [nativeAddToContacts] is a no-op on
      *  Bale; kept so Kotlin callers can be intent-explicit. */
+    /** Metadata-rich contact page used by the Bale Chess core. The legacy
+     *  [nativeListContacts] API is unchanged; this accessor adds the wire
+     *  metadata (resolved user vs unresolved peer, access-hash-backed
+     *  callability) that eligibility decisions require. */
+    @JvmStatic external fun nativeListContactEntries(
+        handle: Long, query: String?, cursor: String?, limit: Int,
+        cont: NativeContinuation<NativeContactEntryPage?>,
+    )
+
     @JvmStatic external fun nativeSearchContactByPhone(handle: Long, phone: String, cont: NativeContinuation<Array<String>>)
     @JvmStatic external fun nativeAddToContacts       (handle: Long, peerId: String, cont: NativeContinuation<Boolean>)
     @JvmStatic external fun nativeRemoveContact       (handle: Long, peerId: String, cont: NativeContinuation<Boolean>)
@@ -145,3 +154,26 @@ data class NativeContactPage(
     override fun hashCode(): Int =
         31 * peerIds.contentHashCode() + (nextCursor?.hashCode() ?: 0)
 }
+
+/** One contact with the metadata decoded from the Bale users RPC.
+ *
+ * `kind` is `USER` when the wire returned a decoded user entity and
+ * `UNKNOWN` for an unresolved peer. `callable` is true only when the
+ * peer has a private-peer identity (non-zero access hash); the core
+ * never infers eligibility from a display name. `reason` is a
+ * machine-readable code (`PRIVATE_USER`, `MISSING_ACCESS_HASH`,
+ * `UNRESOLVED_PEER`).
+ */
+data class NativeContactEntry(
+    val peerId:      String,
+    val displayName: String?,
+    val kind:        String,
+    val callable:    Boolean,
+    val reason:      String?,
+)
+
+/** One page of [NativeContactEntry]; `nextCursor = null` is exhausted. */
+data class NativeContactEntryPage(
+    val entries:    Array<NativeContactEntry>,
+    val nextCursor: String?,
+)

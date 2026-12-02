@@ -46,6 +46,25 @@ jobs:
               done
             exit "$status"
           fi
+      - name: Summarise failing tests as annotations
+        if: failure()
+        run: |
+          python3 - <<'PY'
+          import glob, xml.etree.ElementTree as ET
+          for path in glob.glob('bale-chess/build/test-results/test/*.xml'):
+              try:
+                  root = ET.parse(path).getroot()
+              except Exception:
+                  continue
+              for case in root.iter('testcase'):
+                  for kind in ('failure', 'error'):
+                      for node in case.iter(kind):
+                          message = (node.get('message') or '').replace('\n', ' ')
+                          text = (node.text or '').replace('\n', ' | ')
+                          detail = (message + ' || ' + text)[:900]
+                          print(f"::error::{case.get('classname')}.{case.get('name')}: {detail}")
+          PY
+
       - name: Upload test reports
         if: always()
         uses: actions/upload-artifact@v4

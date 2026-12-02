@@ -37,6 +37,11 @@ use jni_shared::{runtime, vm};
 /// Cached `NativeContactPage` class.
 static NATIVE_CONTACT_PAGE_CLS: once_cell::sync::OnceCell<jni::objects::GlobalRef>
     = once_cell::sync::OnceCell::new();
+/// Cached classes for the metadata-rich contact page used by Bale Chess.
+static NATIVE_CONTACT_ENTRY_CLS: once_cell::sync::OnceCell<jni::objects::GlobalRef>
+    = once_cell::sync::OnceCell::new();
+static NATIVE_CONTACT_ENTRY_PAGE_CLS: once_cell::sync::OnceCell<jni::objects::GlobalRef>
+    = once_cell::sync::OnceCell::new();
 
 /// Called by the unified `JNI_OnLoad` to cache class GlobalRefs
 /// that this module needs. Must run from the `System.loadLibrary`
@@ -44,6 +49,8 @@ static NATIVE_CONTACT_PAGE_CLS: once_cell::sync::OnceCell<jni::objects::GlobalRe
 pub(crate) fn init_class_refs(mut env: JNIEnv<'_>) {
     for (cell, name) in [
         (&NATIVE_CONTACT_PAGE_CLS,      "ai/bale/proxy/bale/NativeContactPage"),
+        (&NATIVE_CONTACT_ENTRY_CLS,     "ai/bale/proxy/bale/NativeContactEntry"),
+        (&NATIVE_CONTACT_ENTRY_PAGE_CLS,"ai/bale/proxy/bale/NativeContactEntryPage"),
     ] {
         match env.find_class(name) {
             Ok(cls) => match env.new_global_ref(cls) {
@@ -597,6 +604,122 @@ fn marshal_contact_page(env: &mut JNIEnv, page: Option<lk_signaling::ContactPage
         "([Ljava/lang/String;Ljava/lang/String;)V",
         &[JValue::Object(&arr), JValue::Object(cursor_ref)],
     ).map(|o| o.into_raw()).unwrap_or(std::ptr::null_mut())
+}
+
+/// Metadata-rich contact page (`NativeContactEntryPage`) for the chess core.
+///
+/// Why a second accessor: the legacy `nativeListContacts` returns peer ids
+/// only, which is not enough for the core to decide whether a contact is a
+/// callable player without guessing from a display name. This accessor exposes
+/// the decoded wire metadata (`USER` vs `UNKNOWN`, access-hash-backed
+/// callability) without changing the legacy path.
+#[no_mangle]
+pub extern "system" fn Java_ai_bale_proxy_bale_BaleSignalingNative_nativeListContactEntries<'l>(
+    mut env: JNIEnv<'l>,
+    _cls:    JClass<'l>,
+    handle:  jlong,
+    query:   JString<'l>,
+    cursor:  JString<'l>,
+    limit:   jint,
+    cont:    JObject<'l>,
+) {
+    let Some(cont_g) = cont_ref(&mut env, cont, "nativeListContactEntries") else { return };
+    let query_s  = if query .is_null() { None } else { Some(jstr(&mut env, &query)) };
+    let cursor_s = if cursor.is_null() { None } else { Some(jstr(&mut env, &cursor)) };
+    let n = limit.max(0) as usize;
+    let Some(arc) = REG.lookup(handle as u64) else {
+        jni_shared::spawn_with_continuation(
+            cont_g,
+            async { Ok::<Option<bale_signaling::signaling::ContactEntryPage>, String>(None) },
+            marshal_contact_entry_page,
+        );
+        return;
+    };
+    jni_shared::spawn_with_continuation(
+        cont_g,
+        async move {
+            Ok::<_, String>(arc
+                .list_contact_entries(query_s.as_deref(), cursor_s.as_deref(), n)
+                .await
+                .ok())
+        },
+        marshal_contact_entry_page,
+    );
+}
+
+/// Marshal `Option<ContactEntryPage>` into `NativeContactEntryPage`.
+fn marshal_contact_entry_page(
+    env: &mut JNIEnv,
+    page: Option<bale_signaling::signaling::ContactEntryPage>,
+) -> jobject {
+    let Some(page) = page else { return std::ptr::null_mut() };
+    let (Some(entry_cls_ref), Some(page_cls_ref)) =
+        (NATIVE_CONTACT_ENTRY_CLS.get(), NATIVE_CONTACT_ENTRY_PAGE_CLS.get())
+    else {
+        log::warn!("marshal_contact_entry_page: classes not cached");
+        return std::ptr::null_mut();
+    };
+    let entry_cls = <&JClass>::from(entry_cls_ref.as_obj());
+    let page_cls  = <&JClass>::from(page_cls_ref.as_obj());
+    let entries_arr = match env.new_object_array(
+        page.entries.len() as i32,
+        "ai/bale/proxy/bale/NativeContactEntry",
+        JObject::null(),
+    ) {
+        Ok(array) => array,
+        Err(_) => return std::ptr::null_mut(),
+    };
+    for (index, entry) in page.entries.iter().enumerate() {
+        let peer_id = match env.new_string(entry.peer.id_str()) {
+            Ok(value) => value,
+            Err(_) => return std::ptr::null_mut(),
+        };
+        let display = if entry.display_name.is_empty() {
+            None
+        } else {
+            match env.new_string(&entry.display_name) {
+                Ok(value) => Some(value),
+                Err(_) => return std::ptr::null_mut(),
+            }
+        };
+        let kind = match env.new_string(entry.kind) {
+            Ok(value) => value,
+            Err(_) => return std::ptr::null_mut(),
+        };
+        let reason = match env.new_string(entry.reason) {
+            Ok(value) => value,
+            Err(_) => return std::ptr::null_mut(),
+        };
+        let null_obj = JObject::null();
+        let display_ref = display.as_ref().map(AsRef::as_ref).unwrap_or(&null_obj);
+        let entry_obj = match env.new_object(
+            entry_cls,
+            "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZLjava/lang/String;)V",
+            &[
+                JValue::Object(&peer_id),
+                JValue::Object(display_ref),
+                JValue::Object(&kind),
+                JValue::Bool(if entry.callable { 1 } else { 0 }),
+                JValue::Object(&reason),
+            ],
+        ) {
+            Ok(value) => value,
+            Err(_) => return std::ptr::null_mut(),
+        };
+        if env.set_object_array_element(&entries_arr, index as i32, &entry_obj).is_err() {
+            return std::ptr::null_mut();
+        }
+    }
+    let cursor = page.next_cursor.and_then(|value| env.new_string(value).ok());
+    let null_obj = JObject::null();
+    let cursor_ref = cursor.as_ref().map(AsRef::as_ref).unwrap_or(&null_obj);
+    env.new_object(
+        page_cls,
+        "([Lai/bale/proxy/bale/NativeContactEntry;Ljava/lang/String;)V",
+        &[JValue::Object(&entries_arr), JValue::Object(cursor_ref)],
+    )
+    .map(|object| object.into_raw())
+    .unwrap_or(std::ptr::null_mut())
 }
 
 #[no_mangle]

@@ -24,6 +24,34 @@ use tokio::sync::mpsc;
 // so the WS listener can clone into spawned tasks.
 type ArcIncoming = Arc<dyn IncomingHandler>;
 
+/// One contact row with the metadata the Bale wire actually carries.
+///
+/// Bale's contact RPCs are `bale.users.v1.Users/GetContacts` +
+/// `LoadUsers`, i.e. a *users* RPC: decoded entities are users, and
+/// the wire has no group/channel/bot marker on this path. `kind`
+/// therefore reports `USER` only for a decoded user entity and
+/// `UNKNOWN` for an unresolved peer. Callability is derived from the
+/// private-peer identity material (`uid`, `access_hash`), never from
+/// a display name.
+#[derive(Debug, Clone)]
+pub struct ContactEntry {
+    pub peer:         PeerId,
+    pub display_name: String,
+    /// `USER` (decoded by a users RPC) or `UNKNOWN` (unresolved).
+    pub kind:         &'static str,
+    pub callable:     bool,
+    /// Machine-readable reason: `PRIVATE_USER`, `MISSING_ACCESS_HASH`
+    /// or `UNRESOLVED_PEER`.
+    pub reason:       &'static str,
+}
+
+/// One page of [`ContactEntry`] plus the opaque continuation cursor.
+#[derive(Debug, Clone)]
+pub struct ContactEntryPage {
+    pub entries:     Vec<ContactEntry>,
+    pub next_cursor: Option<String>,
+}
+
 pub struct BaleSignaling {
     ws:           Arc<WsClient>,
     token_store:  Arc<dyn TokenStore>,
@@ -360,6 +388,61 @@ impl BaleSignaling {
         self.token_store.load()
             .and_then(|b| String::from_utf8(b).ok())
             .ok_or(SignalingError::NotAuthenticated)
+    }
+
+    /// Contact list with wire-derived metadata for call eligibility.
+    ///
+    /// This is an additive, Bale-specific accessor (not part of the generic
+    /// [`Signaling`] trait) so the chess feature can classify contacts from
+    /// decoded wire data instead of guessing from display names. It uses the
+    /// same cached list and cursor scheme as [`Signaling::list_contacts`].
+    pub async fn list_contact_entries(
+        &self,
+        query:  Option<&str>,
+        cursor: Option<&str>,
+        limit:  usize,
+    ) -> Result<ContactEntryPage, SignalingError> {
+        let token = self.access_token_str()?;
+        let users = if let Some(q) = query.filter(|q| !q.is_empty()) {
+            contacts::search_contacts_by_name(&self.http, &token, q)
+                .await
+                .map_err(grpc_to_signaling)?
+        } else {
+            self.load_full_contact_list(&token).await?
+        };
+
+        let start = cursor.and_then(|s| s.parse::<usize>().ok()).unwrap_or(0);
+        let start = start.min(users.len());
+        let end   = start.saturating_add(limit).min(users.len());
+        let slice = &users[start..end];
+
+        let mut entries = Vec::with_capacity(slice.len());
+        for user in slice {
+            // Empty name and nick means the entity was decoded but carries
+            // no identity material the UI could show; keep it unresolved.
+            let display_name = if !user.name.is_empty() {
+                user.name.clone()
+            } else {
+                user.nick.clone()
+            };
+            let resolved = user.id > 0;
+            let callable = resolved && user.access_hash != 0;
+            let (kind, reason) = if !resolved {
+                ("UNKNOWN", "UNRESOLVED_PEER")
+            } else if callable {
+                ("USER", "PRIVATE_USER")
+            } else {
+                ("USER", "MISSING_ACCESS_HASH")
+            };
+            let peer = self.intern_peer(
+                user.id,
+                user.access_hash,
+                if display_name.is_empty() { None } else { Some(display_name.clone()) },
+            );
+            entries.push(ContactEntry { peer, display_name, kind, callable, reason });
+        }
+        let next_cursor = if end < users.len() { Some(end.to_string()) } else { None };
+        Ok(ContactEntryPage { entries, next_cursor })
     }
 
     /// Fetch + cache the full unfiltered contact list. Subsequent

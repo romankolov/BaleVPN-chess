@@ -7,7 +7,13 @@ use std::sync::{Arc, Weak};
 use tokio::sync::{Mutex, watch};
 use crate::{LkTunnel, TunnelRole};
 
+/// Largest single application payload accepted on the stream. The Java layer
+/// owns length-prefix framing (4-byte big-endian, same cap); this crate only
+/// moves raw ordered bytes.
 pub const MAX_APP_FRAME: usize = 64 * 1024;
+/// Largest chunk returned by one [`AppStream::recv`] call. Kept small so the
+/// Java framed reader observes real partial reads.
+const MAX_CHUNK: usize = 8 * 1024;
 const MAGIC: &[u8; 8] = b"BCHESS01";
 
 fn error(message: impl std::fmt::Display) -> io::Error {
@@ -15,9 +21,10 @@ fn error(message: impl std::fmt::Display) -> io::Error {
 }
 fn closed() -> io::Error { io::Error::new(io::ErrorKind::BrokenPipe, "application stream closed") }
 
-/// One ordered duplex QUIC stream. Frame sends are serialized and await QUIC
-/// backpressure; reads reject invalid lengths before allocating the payload.
-/// The caller must close the stream on call teardown.
+/// One ordered duplex QUIC byte stream. Sends are serialized and await QUIC
+/// backpressure; reads return at most [`MAX_CHUNK`] bytes. Application
+/// framing lives above this type (see `FramedChannel`/`FrameCodec` in
+/// `bale-chess`). The caller must close the stream on call teardown.
 pub struct AppStream {
     sender: Mutex<quinn::SendStream>,
     receiver: Mutex<quinn::RecvStream>,
@@ -43,7 +50,6 @@ impl AppStream {
             _ = stop.changed() => Err(closed()),
             result = async {
                 let mut stream = self.sender.lock().await;
-                stream.write_all(&(payload.len() as u32).to_be_bytes()).await.map_err(error)?;
                 stream.write_all(payload).await.map_err(error)
             } => result,
         }
@@ -55,15 +61,14 @@ impl AppStream {
             _ = stop.changed() => Err(closed()),
             result = async {
                 let mut stream = self.receiver.lock().await;
-                let mut header = [0u8;4];
-                stream.read_exact(&mut header).await.map_err(error)?;
-                let len = u32::from_be_bytes(header) as usize;
-                if len == 0 || len > MAX_APP_FRAME {
-                    return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid app frame length"));
+                let mut buffer = vec![0u8; MAX_CHUNK];
+                match stream.read(&mut buffer).await.map_err(error)? {
+                    Some(read) if read > 0 => {
+                        buffer.truncate(read);
+                        Ok(buffer)
+                    }
+                    _ => Err(closed()),
                 }
-                let mut data = vec![0u8;len];
-                stream.read_exact(&mut data).await.map_err(error)?;
-                Ok(data)
             } => result,
         }
     }
@@ -145,47 +150,96 @@ impl LkTunnel {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    /// Reassembles the raw byte stream into exact-length reads, buffering any
+    /// surplus bytes from a chunk.
+    struct Reader {
+        pending: Vec<u8>,
+    }
+
+    impl Reader {
+        fn new() -> Self { Self { pending: Vec::new() } }
+
+        async fn read_exact(&mut self, len: usize, stream: &AppStream) -> Vec<u8> {
+            while self.pending.len() < len {
+                let chunk = stream.recv().await.expect("chunk");
+                assert!(!chunk.is_empty());
+                assert!(chunk.len() <= MAX_CHUNK, "chunk larger than MAX_CHUNK");
+                self.pending.extend_from_slice(&chunk);
+            }
+            let rest = self.pending.split_off(len);
+            std::mem::replace(&mut self.pending, rest)
+        }
+    }
+
     #[test]
-    fn app_stream_loopback_frames_and_teardown() {
+    fn app_stream_loopback_bytes_and_teardown() {
         crate::runtime().block_on(async {
             let (client, server) = crate::connect_loopback();
-            let (c, s) = tokio::join!(client.open_app_stream(Duration::from_secs(20)),server.open_app_stream(Duration::from_secs(20)));
-            let c = c.expect("client app stream"); let s = s.expect("server app stream");
+            let (c, s) = tokio::join!(
+                client.open_app_stream(Duration::from_secs(20)),
+                server.open_app_stream(Duration::from_secs(20))
+            );
+            let c = c.expect("client app stream");
+            let s = s.expect("server app stream");
             assert!(server.nat.lock().is_none());
             assert!(server.quic_server_handle.lock().is_none());
             assert!(client.socks5_handle.lock().is_none());
-            c.send(b"first").await.unwrap(); c.send(b"second").await.unwrap();
-            assert_eq!(s.recv().await.unwrap(), b"first"); assert_eq!(s.recv().await.unwrap(), b"second");
-            let big = vec![7; MAX_APP_FRAME];
-            let (sent, received) = tokio::join!(s.send(&big), c.recv());
-            sent.unwrap(); assert_eq!(received.unwrap(), big);
-            assert_eq!(c.send(&[]).await.unwrap_err().kind(),io::ErrorKind::InvalidInput);
-            assert_eq!(c.send(&vec![0;MAX_APP_FRAME+1]).await.unwrap_err().kind(),io::ErrorKind::InvalidInput);
+
+            // Ordered, bidirectional raw bytes.
+            c.send(b"first").await.unwrap();
+            c.send(b"second").await.unwrap();
+            let mut server_reader = Reader::new();
+            assert_eq!(server_reader.read_exact(5, &s).await, b"first".to_vec());
+            assert_eq!(server_reader.read_exact(6, &s).await, b"second".to_vec());
+
+            let big = vec![7u8; MAX_APP_FRAME];
+            let (sent, received) = tokio::join!(s.send(&big), async {
+                let mut client_reader = Reader::new();
+                client_reader.read_exact(MAX_APP_FRAME, &c).await
+            });
+            sent.unwrap();
+            assert_eq!(received, big);
+
+            // One recv never returns more than MAX_CHUNK bytes.
+            s.send(&big).await.unwrap();
+            let chunk = c.recv().await.unwrap();
+            assert!(chunk.len() <= MAX_CHUNK);
+
+            assert_eq!(c.send(&[]).await.unwrap_err().kind(), io::ErrorKind::InvalidInput);
+            assert_eq!(
+                c.send(&vec![0; MAX_APP_FRAME + 1]).await.unwrap_err().kind(),
+                io::ErrorKind::InvalidInput
+            );
+
             let pending = { let c = c.clone(); tokio::spawn(async move { c.recv().await }) };
             tokio::task::yield_now().await;
             c.close();
-            assert!(tokio::time::timeout(Duration::from_secs(2),pending).await.unwrap().unwrap().is_err());
-            s.close(); client.disconnect(); server.disconnect();
+            assert!(tokio::time::timeout(Duration::from_secs(2), pending)
+                .await
+                .unwrap()
+                .unwrap()
+                .is_err());
+            s.close();
+            client.disconnect();
+            server.disconnect();
         });
     }
+
     #[test]
     fn app_server_timeout_cleans_endpoint() {
         crate::runtime().block_on(async {
             let (client, server) = crate::connect_loopback();
-            assert_eq!(server.open_app_stream(Duration::from_millis(20)).await.err().unwrap().kind(),io::ErrorKind::TimedOut);
-            assert_eq!(server.open_app_stream(Duration::from_millis(20)).await.err().unwrap().kind(),io::ErrorKind::TimedOut);
-            client.disconnect(); server.disconnect();
-        });
-    }
-    #[test]
-    fn app_stream_rejects_hostile_length() {
-        crate::runtime().block_on(async {
-            let (client,server)=crate::connect_loopback();
-            let (a,b)=tokio::join!(client.open_app_stream(Duration::from_secs(20)),server.open_app_stream(Duration::from_secs(20)));
-            let a=a.unwrap();let b=b.unwrap();
-            a.sender.lock().await.write_all(&((MAX_APP_FRAME+1) as u32).to_be_bytes()).await.unwrap();
-            assert_eq!(b.recv().await.unwrap_err().kind(),io::ErrorKind::InvalidData);
-            a.close();b.close();client.disconnect();server.disconnect();
+            assert_eq!(
+                server.open_app_stream(Duration::from_millis(20)).await.err().unwrap().kind(),
+                io::ErrorKind::TimedOut
+            );
+            assert_eq!(
+                server.open_app_stream(Duration::from_millis(20)).await.err().unwrap().kind(),
+                io::ErrorKind::TimedOut
+            );
+            client.disconnect();
+            server.disconnect();
         });
     }
 
@@ -193,13 +247,18 @@ mod tests {
     fn client_handshake_cancellation_allows_retry() {
         let _ = env_logger::builder().is_test(true).try_init();
         crate::runtime().block_on(async {
-            let (client,server)=crate::connect_loopback();
-            let first=client.open_app_stream(Duration::from_millis(40)).await;
-            assert_eq!(first.err().unwrap().kind(),io::ErrorKind::TimedOut);
+            let (client, server) = crate::connect_loopback();
+            let first = client.open_app_stream(Duration::from_millis(40)).await;
+            assert_eq!(first.err().unwrap().kind(), io::ErrorKind::TimedOut);
             assert!(client.quic_rx_tx.lock().is_none());
-            let (c,s)=tokio::join!(client.open_app_stream(Duration::from_secs(20)),server.open_app_stream(Duration::from_secs(20)));
-            c.unwrap().close();s.unwrap().close();client.disconnect();server.disconnect();
+            let (c, s) = tokio::join!(
+                client.open_app_stream(Duration::from_secs(20)),
+                server.open_app_stream(Duration::from_secs(20))
+            );
+            c.unwrap().close();
+            s.unwrap().close();
+            client.disconnect();
+            server.disconnect();
         });
     }
-
 }
