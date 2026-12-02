@@ -20,8 +20,24 @@ Continuous integration: `.github/workflows/bale-chess.yml` (workflow
 |-----|---------|------|
 | `core-jvm` | `./gradlew :bale-chess:test` | A + B (core half) |
 | `app-unit` | `./gradlew :bale-chess-app:testDebugUnitTest -Pbale.chess.skipNative=true` | A + B (Android presenters) |
-| `rust-app-stream` | `cargo test -p lktunnel --lib app_stream`; `cargo check --target aarch64-linux-android -p lktunnel-jni` | A (transport) |
+| `rust-app-stream` | `cargo test -p lktunnel --lib app_stream`; host `cargo check -p lktunnel-jni` | A (transport) |
 | `android-app` | `./gradlew :bale-chess-app:assembleDebug` (NDK + cargo-ndk) | build proof |
+
+### Latest executed evidence
+
+| field | value |
+|-------|-------|
+| workflow run | [`Bale Chess` #46993663343](https://github.com/romankolov/BaleVPN-chess/actions/runs/46993663343) |
+| branch | `arena/7f2e913f-balevpn-chess` |
+| `core-jvm` | ✅ success — `:bale-chess:test` + `:bale-chess:loopbackDemo` transcript |
+| `app-unit` | ✅ success — `:bale-chess-app:testDebugUnitTest` |
+| `rust-app-stream` | ✅ success — `cargo test -p lktunnel --lib app_stream`, `cargo check -p lktunnel-jni` |
+| `android-app` | ✅ success — `:bale-chess-app:assembleDebug` + `assembleDebugAndroidTest`, APK artifact `bale-chess-debug-apk` |
+| tier C | ❌ **NOT RUN** |
+
+The instrumented test (`ChesslibSmokeTest`) is **compiled** by the APK job but
+has not been executed on a device or emulator; it only counts as evidence once
+run there.
 
 ---
 

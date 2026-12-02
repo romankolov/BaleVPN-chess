@@ -77,7 +77,7 @@ CI (`.github/workflows/bale-chess.yml`) runs, on every push:
 |-----|----------------|
 | `core-jvm` | `:bale-chess:test` green on a clean JDK 17 runner (plus `loopbackDemo` transcript upload) |
 | `app-unit` | `:bale-chess-app:testDebugUnitTest` — the Android module's pure-Java presenters and the core on the JVM |
-| `rust-app-stream` | `cargo test -p lktunnel --lib app_stream` and `cargo check --target aarch64-linux-android -p lktunnel-jni` |
+| `rust-app-stream` | `cargo test -p lktunnel --lib app_stream` and a host `cargo check` of the JNI shim (Android cross-compilation is covered by the APK job) |
 | `android-app` | full `:bale-chess-app:assembleDebug`: Kotlin bridge + Java UI + cross-compiled JNI shim → APK artifact |
 
 `docs/bale-chess-testing.md` splits the evidence into (a) JVM tests,
