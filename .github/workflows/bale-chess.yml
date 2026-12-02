@@ -160,8 +160,9 @@ jobs:
           cargo test -p lktunnel --lib app_stream -- --nocapture 2>&1 | tee app-stream.log
           status=${PIPESTATUS[0]}
           if [ "$status" -ne 0 ]; then
-            grep -E "^error|^warning: unused|-->|FAILED|panicked" app-stream.log | head -n 25 | \
-              while IFS= read -r line; do echo "::error::$(printf '%s' "$line" | cut -c1-900)"; done
+            tail -n 30 app-stream.log | while IFS= read -r line; do
+              echo "::error::$(printf '%s' "$line" | tr '\n' ' ' | cut -c1-900)"
+            done
             exit "$status"
           fi
       # Cross-check the merged JNI shim (including the chess app-stream and
@@ -173,8 +174,9 @@ jobs:
           cargo check --target aarch64-linux-android -p lktunnel-jni 2>&1 | tee jni-check.log
           status=${PIPESTATUS[0]}
           if [ "$status" -ne 0 ]; then
-            grep -E "^error|-->|error\[|cannot find|expected|mismatched" jni-check.log | head -n 25 | \
-              while IFS= read -r line; do echo "::error::$(printf '%s' "$line" | cut -c1-900)"; done
+            tail -n 30 jni-check.log | while IFS= read -r line; do
+              echo "::error::$(printf '%s' "$line" | tr '\n' ' ' | cut -c1-900)"
+            done
             exit "$status"
           fi
 

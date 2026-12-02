@@ -20,7 +20,7 @@ import java.util.List;
 /** JVM tests for the contacts screen presenter (eligibility rendering). */
 public final class ContactsPresenterTest {
 
-    private static final class Actions implements ContactsPresenter.Actions {
+    static class Actions implements ContactsPresenter.Actions {
         final List<String> invited = new ArrayList<>();
         final List<String> calls = new ArrayList<>();
 
