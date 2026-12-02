@@ -32,11 +32,26 @@ jobs:
       - name: Show Java toolchain
         run: java -version
       - name: Test headless core
-        run: ./gradlew :bale-chess:test --no-daemon --stacktrace
+        run: |
+          set +e
+          ./gradlew :bale-chess:test --no-daemon --console=plain --continue 2>&1 | tee build.log
+          status=${PIPESTATUS[0]}
+          if [ "$status" -ne 0 ]; then
+            # Actions logs are not always retrievable from the API, so surface a
+            # compact error digest as check-run annotations.
+            grep -E "error:|FAILED|Caused by|> There were failing tests|Execution failed|^[^ ]+\.java:[0-9]+" build.log | head -n 25 | \
+              while IFS= read -r line; do
+                msg=$(printf '%s' "$line" | tr '\n' ' ' | cut -c1-900)
+                echo "::error::${msg}"
+              done
+            exit "$status"
+          fi
       - name: Upload test reports
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: bale-chess-test-reports
-          path: bale-chess/build/reports/tests/test
+          path: |
+            bale-chess/build/reports/tests/test
+            build.log
           if-no-files-found: ignore
