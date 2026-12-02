@@ -239,7 +239,9 @@ public final class GamePresenter {
     }
 
     public void resign() {
-        if (!canAct() && !isGameOver()) {
+        // Resigning is allowed on either side's turn, but not before the first
+        // position arrives and not after the game ended.
+        if (snapshot == null) {
             view.showError("You can resign once the game has started");
             return;
         }

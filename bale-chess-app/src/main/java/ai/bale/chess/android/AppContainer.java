@@ -162,7 +162,11 @@ public final class AppContainer {
 
     public CompletableFuture<AuthStart> startPhoneAuth(String phone) {
         CompletableFuture<String> raw = new CompletableFuture<>();
-        BaleAuthNative.nativeStartPhoneAuth(phone, NativeAwait.continuation(raw));
+        try {
+            BaleAuthNative.nativeStartPhoneAuth(phone, NativeAwait.continuation(raw));
+        } catch (RuntimeException | LinkageError failure) {
+            raw.completeExceptionally(new IllegalStateException("Native transport unavailable"));
+        }
         return raw.orTimeout(AUTH_TIMEOUT_SECONDS, TimeUnit.SECONDS).thenApply(value -> {
             if (value == null) throw new IllegalStateException("Could not reach Bale. Try again.");
             int split = value.indexOf(':');
@@ -183,7 +187,11 @@ public final class AppContainer {
 
     private CompletableFuture<AuthResult> authCall(java.util.function.Consumer<CompletableFuture<String>> call) {
         CompletableFuture<String> raw = new CompletableFuture<>();
-        call.accept(raw);
+        try {
+            call.accept(raw);
+        } catch (RuntimeException | LinkageError failure) {
+            raw.completeExceptionally(new IllegalStateException("Native transport unavailable"));
+        }
         return raw.orTimeout(AUTH_TIMEOUT_SECONDS, TimeUnit.SECONDS).thenApply(value -> {
             if (value == null) return AuthResult.failed("Could not reach Bale. Try again.");
             if (value.startsWith("AUTH:")) {
@@ -292,8 +300,9 @@ public final class AppContainer {
             buildCore(handle, resolved);
             post(listener -> listener.onAuthChanged(true));
             refreshContacts();
-        } catch (Exception failure) {
-            fail("CONNECTION", messageOf(failure));
+        } catch (Exception | LinkageError failure) {
+            fail("CONNECTION", messageOf(failure instanceof LinkageError
+                    ? new IllegalStateException("Native transport unavailable") : failure));
         } finally {
             connecting = false;
         }
@@ -350,7 +359,7 @@ public final class AppContainer {
         });
         try {
             calls = new NativeCallPort(handle);
-        } catch (RuntimeException failure) {
+        } catch (RuntimeException | LinkageError failure) {
             fail("CALL_TRANSPORT", "Native call transport unavailable");
             return;
         }

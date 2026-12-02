@@ -246,6 +246,18 @@ public final class GamePresenterTest {
     }
 
     @Test
+    public void resignWorksOnTheOpponentsTurn() {
+        GamePresenter game = presenter(PlayerColor.WHITE);
+        GameServer server = new GameServer("g6", PlayerColor.WHITE, "me", "them");
+        assertTrue(server.applyMove(PlayerColor.WHITE, 1, "e2e4", null, null).accepted());
+        game.onSnapshot(server.snapshot());
+        assertFalse(game.isMyTurn());
+
+        game.resign();
+        assertTrue(actions.calls.contains("resign"));
+    }
+
+    @Test
     public void rejectSurfacesCodeAndKeepsPosition() {
         GamePresenter game = presenter(PlayerColor.BLACK);
         GameServer server = new GameServer("g5", PlayerColor.WHITE, "them", "me");
