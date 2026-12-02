@@ -28,9 +28,11 @@ android {
 
 dependencies {
     implementation(project(":bale-chess"))
+    implementation("androidx.swiperefreshlayout:swiperefreshlayout:1.1.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.7.3")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.7.3")
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.0.4")
+    testImplementation("junit:junit:4.13.2")
     androidTestImplementation("androidx.test.ext:junit:1.1.5")
     androidTestImplementation("androidx.test:runner:1.5.2")
 }
@@ -46,4 +48,12 @@ val syncProxyBridge by tasks.registering(Copy::class) {
     into(layout.buildDirectory.dir("generated/proxy-bridge"))
 }
 tasks.matching { it.name.startsWith("compile") && it.name.endsWith("Kotlin") }.configureEach { dependsOn(syncProxyBridge) }
-tasks.named("preBuild").configure { dependsOn(syncProxyBridge, ":androidApp:cargoBuild") }
+// The JNI shim (`liblktunnel_jni.so`) is cross-compiled by the VPN app module's
+// cargoBuild task; the chess app reuses those staged ABI folders unchanged.
+// Host-only JVM unit tests don't need the .so, so they pass
+// `-Pbale.chess.skipNative` to skip the NDK cross-compile.
+val skipNative = (findProperty("bale.chess.skipNative") as String?)?.toBoolean() ?: false
+tasks.named("preBuild").configure {
+    dependsOn(syncProxyBridge)
+    if (!skipNative) dependsOn(":androidApp:cargoBuild")
+}

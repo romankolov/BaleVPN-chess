@@ -167,6 +167,9 @@ public final class MatchSession implements AutoCloseable {
     public String endReason() { return endReason; }
     public String remoteName() { return remoteName; }
 
+    /** Peer id authenticated by the call layer for the other player. */
+    public String remoteId() { return remoteId; }
+
     /** Sends {@code hello} and starts the heartbeat. Game state does not exist
      *  until {@code welcome}/{@code state} complete the handshake. */
     public CompletableFuture<Void> start() {

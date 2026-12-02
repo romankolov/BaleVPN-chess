@@ -23,7 +23,9 @@ import ai.bale.proxy.NativeContinuation
  * a typed sealed-class hierarchy for what amounts to two-state
  * payloads. The Kotlin wrapper parses + exposes typed results.
  */
-internal object BaleAuthNative {
+/** Public so Java application code (the Bale Chess module) can drive the
+ *  stateless auth RPCs directly through [ai.bale.proxy.NativeContinuation]. */
+object BaleAuthNative {
 
     init { System.loadLibrary("lktunnel_jni") }    // merged shim
 

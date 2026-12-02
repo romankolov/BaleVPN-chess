@@ -1,6 +1,7 @@
 package ai.bale.chess.android;
 
 import ai.bale.chess.session.CallPort;
+import ai.bale.chess.transport.FramedChannel;
 import ai.bale.proxy.LkManagerNative;
 import ai.bale.proxy.LkTunnel;
 import java.util.Map;
@@ -75,7 +76,7 @@ public final class NativeCallPort implements CallPort,AutoCloseable {
         Session next=new Session(peer,handle);Session previous=sessions.putIfAbsent(peer,next);
         if(previous!=null){next.tunnel.close();return;}
         try {io.execute(()->{
-            try {NativeAppStream channel=NativeAppStream.open(handle,30_000);next.ready(channel);}
+            try {next.ready(NativeAppStream.open(handle,30_000));}
             catch(Exception ex){next.finish("application channel failed");if(!closed)nativeDiscard(signaling,client,peer);}
         });} catch(java.util.concurrent.RejectedExecutionException ex){next.finish("closed");}
     }
@@ -86,16 +87,23 @@ public final class NativeCallPort implements CallPort,AutoCloseable {
         if(peer.equals(outgoingPeer))outgoingPeer=null;
     }
     private final class Session {
-        final String peer;final LkTunnel tunnel;boolean ended,announced;NativeAppStream channel;
+        final String peer;final LkTunnel tunnel;boolean ended,announced;NativeAppStream stream;FramedChannel channel;
         Session(String peer,long handle){this.peer=peer;tunnel=new LkTunnel(handle);}
-        synchronized void ready(NativeAppStream stream) {
-            if(ended || closed){stream.close();return;}
-            channel=stream;announced=true;listener.onConnected(peer,stream);
+        synchronized void ready(NativeAppStream opened) {
+            if(ended || closed){opened.close();return;}
+            stream=opened;
+            // Framing is applied by the core channel; start it now so frames
+            // that arrive before the session installs its listener are buffered.
+            FramedChannel framed=new FramedChannel(opened);
+            framed.start();
+            channel=framed;announced=true;listener.onConnected(peer,framed);
         }
         synchronized void finish(String reason) {
             if(ended)return;ended=true;
             sessions.remove(peer,this);
-            if(channel!=null)channel.close();tunnel.close();
+            if(channel!=null)channel.close();
+            if(stream!=null)stream.close();
+            tunnel.close();
             if(!closed){if(announced)listener.onDisconnected(peer,reason);else listener.onFailed(peer,PlaceCallResult.TRANSPORT);}
         }
     }
