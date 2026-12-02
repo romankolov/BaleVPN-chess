@@ -677,7 +677,8 @@ public final class MatchSession implements AutoCloseable {
         payload.addProperty("whiteName", state.whiteName());
         payload.addProperty("blackName", state.blackName());
         payload.addProperty("resumed", resumed);
-        payload.addProperty("gameId", game.gameId());
+        // The envelope already carries the game id; payload keys must not
+        // redefine envelope fields.
         return payload;
     }
 

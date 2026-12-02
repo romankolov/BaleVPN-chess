@@ -34,6 +34,7 @@ public class MatchSessionTest {
         final BlockingQueue<String> events = new LinkedBlockingQueue<>();
         final BlockingQueue<ChatMessage> chat = new LinkedBlockingQueue<>();
         final BlockingQueue<MatchSession.State> states = new LinkedBlockingQueue<>();
+        volatile String lastError = "";
 
         @Override public void onSnapshot(GameSnapshot s) { snapshots.add(s); }
         @Override public void onState(MatchSession.State s) { states.add(s); }
@@ -42,13 +43,16 @@ public class MatchSessionTest {
         @Override public void onRematchOffer() { events.add("rematch"); }
         @Override public void onRematchResponse(boolean a) { events.add("rematch:" + a); }
         @Override public void onChat(ChatMessage c) { chat.add(c); }
-        @Override public void onError(String c, String m) { events.add("error:" + c); }
+        @Override public void onError(String c, String m) {
+            lastError = c + ": " + m;
+            events.add("error:" + c);
+        }
         @Override public void onReject(String c, String m) { events.add("reject:" + c); }
         @Override public void onEnded(String reason) { events.add("ended:" + reason); }
 
         GameSnapshot next() throws Exception {
             GameSnapshot snapshot = snapshots.poll(5, TimeUnit.SECONDS);
-            assertNotNull("snapshot", snapshot);
+            assertNotNull("snapshot (last error: " + lastError + ")", snapshot);
             return snapshot;
         }
 
