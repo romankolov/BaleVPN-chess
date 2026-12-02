@@ -66,7 +66,9 @@ public class LoopbackFlowTest {
             bob.match().sendChat("hi").get(5, TimeUnit.SECONDS);
             await("chat delivered", 5_000,
                     () -> bob.chat().size() == 2 && alice.chat().size() == 2);
-            assertEquals("hello", bob.chat().get(1).text());
+            assertEquals("hello", bob.chat().get(0).text());
+            assertEquals("hi", bob.chat().get(1).text());
+            assertEquals("hello", alice.chat().get(0).text());
             assertEquals("hi", alice.chat().get(1).text());
 
             String gameId = alice.snapshot().gameId();

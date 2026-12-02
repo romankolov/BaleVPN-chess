@@ -323,7 +323,7 @@ public class MatchSessionTest {
             outOfOrder.addProperty("ply", 9);
             outOfOrder.addProperty("uci", "e2e4");
             channels[1].send(ProtocolCodec.encode(
-                    new ProtocolMessage(1, MessageType.MOVE, gameId, 6, outOfOrder)));
+                    new ProtocolMessage(1, MessageType.MOVE, gameId, 5, outOfOrder)));
             assertEquals("OUT_OF_ORDER", messages.poll(5, TimeUnit.SECONDS).string("code"));
             assertEquals(0, host.snapshot().ply());
         } finally {

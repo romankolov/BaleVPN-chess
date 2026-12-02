@@ -30,11 +30,16 @@ public final class SnapshotCodec {
     public static final String HOST_COLOR = "hostColor";
     public static final String WHITE_NAME = "whiteName";
     public static final String BLACK_NAME = "blackName";
+    /** Included in the standalone snapshot payload so a decoded state can be
+     *  bound to its game; `state` messages strip it because the envelope
+     *  carries the same authority. */
+    public static final String GAME_ID = "gameId";
 
     private SnapshotCodec() {}
 
     public static JsonObject encode(GameSnapshot snapshot) {
         JsonObject out = new JsonObject();
+        out.addProperty(GAME_ID, snapshot.gameId());
         out.addProperty(FEN, snapshot.fen());
         out.addProperty(PLY, snapshot.ply());
         if (snapshot.lastMoveUci() != null) out.addProperty(LAST_MOVE, snapshot.lastMoveUci());

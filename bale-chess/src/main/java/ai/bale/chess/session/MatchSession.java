@@ -399,26 +399,28 @@ public final class MatchSession implements AutoCloseable {
     }
 
     private void onGap(ProtocolMessage message) throws ProtocolException, IOException {
+        // A gap means we cannot know what we missed, so the message is never
+        // applied. The tracker resumes after the dropped message, which keeps
+        // later in-sequence messages processable (and still validated by the
+        // host). Established sessions answer with the authoritative snapshot.
         if (role == Role.JOINER && MessageType.STATE.equals(message.type()) && welcome
                 && Objects.equals(expectedGame, message.gameId())) {
-            // A snapshot is self-contained and authoritative; it is the
-            // documented resync point for a sequence gap.
             incoming.resetAfterSnapshot(message.seq());
             handle(message);
             return;
         }
         if (role == Role.HOST && server != null) {
             incoming.resetAfterSnapshot(message.seq());
-            handle(message);
             publishState();
             return;
         }
         if (role == Role.JOINER && snapshot != null) {
+            incoming.resetAfterSnapshot(message.seq());
             if (state == State.IN_GAME) setState(State.RECONNECTING);
             send(MessageType.SYNC_REQUEST, snapshot.gameId(), new JsonObject());
             return;
         }
-        throw new ProtocolException("sequence gap during handshake");
+        throw new ProtocolException("message gap before the session was established");
     }
 
     private void handle(ProtocolMessage message) throws ProtocolException, IOException {
