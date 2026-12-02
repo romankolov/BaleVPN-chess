@@ -54,8 +54,8 @@ No decision in this module looks at a display name.
 
 ## Build and test
 
-Requirements: JDK 17 (source level 17 for this module), network access to Maven
-Central for `chesslib` and `gson`.
+Requirements: a JDK (CI uses 17; this module compiles with a Java 11 source/target
+level), and network access to Maven Central + JitPack for `chesslib` and `gson`.
 
 ```bash
 # unit + protocol + state-machine + loopback tests
@@ -69,7 +69,14 @@ Central for `chesslib` and `gson`.
 ```
 
 The Gradle wrapper lives at the repo root; `settings.gradle.kts` includes only
-`:bale-chess`, so this build never touches Android.
+`:bale-chess`, so this build never touches Android. The Android app is built from
+the Android project, which includes both modules:
+
+```bash
+cd bale-vpn-android
+./gradlew :bale-chess-app:assembleDebug                      # needs NDK + cargo-ndk
+./gradlew :bale-chess-app:testDebugUnitTest -Pbale.chess.skipNative=true
+```
 
 CI (`.github/workflows/bale-chess.yml`) runs, on every push:
 
