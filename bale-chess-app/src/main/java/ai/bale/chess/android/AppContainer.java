@@ -218,7 +218,7 @@ public final class AppContainer {
             long handle = signaling;
             if (handle != 0L) {
                 try {
-                    CompletableFuture<Void> done = new CompletableFuture<>();
+                    CompletableFuture<kotlin.Unit> done = new CompletableFuture<>();
                     BaleSignalingNative.nativeSignOut(handle, NativeAwait.continuation(done));
                     done.get(15, TimeUnit.SECONDS);
                 } catch (Exception ignored) {

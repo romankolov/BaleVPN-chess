@@ -22,6 +22,8 @@ import android.widget.Toast;
 
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout;
 
+import ai.bale.chess.android.ui.ContactsPresenter;
+import ai.bale.chess.android.ui.GamePresenter;
 import ai.bale.chess.chat.ChatMessage;
 import ai.bale.chess.contacts.Contact;
 import ai.bale.chess.contacts.ContactsService;
@@ -140,7 +142,7 @@ public final class ChessActivity extends Activity implements
     @Override
     public void onBackPressed() {
         if (gameScreen.getVisibility() == View.VISIBLE) {
-            leave();
+            leaveGame();
             return;
         }
         super.onBackPressed();
@@ -349,7 +351,7 @@ public final class ChessActivity extends Activity implements
 
         Button leaveButton = new Button(this);
         leaveButton.setText("Leave");
-        leaveButton.setOnClickListener(v -> leave());
+        leaveButton.setOnClickListener(v -> leaveGame());
         actions.addView(leaveButton, new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         screen.addView(actions);
@@ -454,7 +456,7 @@ public final class ChessActivity extends Activity implements
         return session == null ? ChessSession.State.IDLE : session.state();
     }
 
-    private void leave() {
+    private void leaveGame() {
         ChessSession session = app.session();
         if (session != null && session.state() != ChessSession.State.IDLE) {
             session.hangUp();

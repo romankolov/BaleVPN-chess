@@ -95,7 +95,7 @@ jobs:
       - name: Test presenters + core on the JVM
         run: |
           set +e
-          ./gradlew :bale-chess-app:testDebugUnitTest -Pbale.chess.skipNative \
+          ./gradlew :bale-chess-app:testDebugUnitTest -Pbale.chess.skipNative=true \
             --no-daemon --console=plain --continue 2>&1 | tee app-tests.log
           status=${PIPESTATUS[0]}
           if [ "$status" -ne 0 ]; then
@@ -155,12 +155,28 @@ jobs:
       # plus loopback handshake/timeout/teardown coverage.
       - name: Test the QUIC application stream
         working-directory: lktunnel-rust
-        run: cargo test -p lktunnel --lib app_stream -- --nocapture
+        run: |
+          set +e
+          cargo test -p lktunnel --lib app_stream -- --nocapture 2>&1 | tee app-stream.log
+          status=${PIPESTATUS[0]}
+          if [ "$status" -ne 0 ]; then
+            grep -E "^error|^warning: unused|-->|FAILED|panicked" app-stream.log | head -n 25 | \
+              while IFS= read -r line; do echo "::error::$(printf '%s' "$line" | cut -c1-900)"; done
+            exit "$status"
+          fi
       # Cross-check the merged JNI shim (including the chess app-stream and
       # contact-metadata exports) for the Android target.
       - name: Check the JNI shim for Android
         working-directory: bale-vpn-android/rust
-        run: cargo check --target aarch64-linux-android -p lktunnel-jni
+        run: |
+          set +e
+          cargo check --target aarch64-linux-android -p lktunnel-jni 2>&1 | tee jni-check.log
+          status=${PIPESTATUS[0]}
+          if [ "$status" -ne 0 ]; then
+            grep -E "^error|-->|error\[|cannot find|expected|mismatched" jni-check.log | head -n 25 | \
+              while IFS= read -r line; do echo "::error::$(printf '%s' "$line" | cut -c1-900)"; done
+            exit "$status"
+          fi
 
   android-app:
     name: bale-chess-app debug APK

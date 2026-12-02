@@ -661,9 +661,13 @@ fn marshal_contact_entry_page(
     };
     let entry_cls = <&JClass>::from(entry_cls_ref.as_obj());
     let page_cls  = <&JClass>::from(page_cls_ref.as_obj());
+    let entry_arr_cls = match env.find_class("ai/bale/proxy/bale/NativeContactEntry") {
+        Ok(class) => class,
+        Err(_) => return std::ptr::null_mut(),
+    };
     let entries_arr = match env.new_object_array(
         page.entries.len() as i32,
-        "ai/bale/proxy/bale/NativeContactEntry",
+        entry_arr_cls,
         JObject::null(),
     ) {
         Ok(array) => array,

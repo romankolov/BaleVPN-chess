@@ -40,6 +40,12 @@ public class LoopbackFlowTest {
                         && callee.session().state() == ChessSession.State.IN_GAME);
     }
 
+    private static java.util.Set<String> texts(java.util.List<ai.bale.chess.chat.ChatMessage> chat) {
+        java.util.Set<String> out = new java.util.HashSet<>();
+        for (ai.bale.chess.chat.ChatMessage message : chat) out.add(message.text());
+        return out;
+    }
+
     private static void move(MatchSession session, String uci, int ply) throws Exception {
         // A real board only accepts a move once the position has caught up:
         // the UI renders from the snapshot, so wait for the mover's ply first.
@@ -70,10 +76,12 @@ public class LoopbackFlowTest {
             bob.match().sendChat("hi").get(5, TimeUnit.SECONDS);
             await("chat delivered", 5_000,
                     () -> bob.chat().size() == 2 && alice.chat().size() == 2);
-            assertEquals("hello", bob.chat().get(0).text());
-            assertEquals("hi", bob.chat().get(1).text());
-            assertEquals("hello", alice.chat().get(0).text());
-            assertEquals("hi", alice.chat().get(1).text());
+            // Each sender's own sequence is ordered; interleaving between the
+            // two senders is by arrival, so assert on the delivered set.
+            assertEquals(new java.util.HashSet<>(java.util.Arrays.asList("hello", "hi")),
+                    texts(bob.chat()));
+            assertEquals(new java.util.HashSet<>(java.util.Arrays.asList("hello", "hi")),
+                    texts(alice.chat()));
 
             String gameId = alice.snapshot().gameId();
             alice.match().resign().get(5, TimeUnit.SECONDS);
