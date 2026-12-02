@@ -1,0 +1,23 @@
+package ai.bale.chess.transport;
+
+import java.io.IOException;
+
+/** Reliable, ordered, bidirectional message transport used by a chess match.
+ *  Implementations deliver complete application payloads; stream framing and
+ *  reassembly belong to the implementation (or {@link FrameCodec}).
+ *
+ *  <p>The Android implementation maps this to one QUIC bidirectional stream
+ *  over the existing Bale call. The in-memory loopback implementation is for
+ *  JVM tests only and must always be labelled as such.</p>
+ */
+public interface ReliableChannel extends AutoCloseable {
+    void send(byte[] payload) throws IOException;
+    void setListener(Listener listener);
+    boolean isOpen();
+    @Override void close();
+
+    interface Listener {
+        void onFrame(byte[] payload);
+        void onClosed(String reason);
+    }
+}
