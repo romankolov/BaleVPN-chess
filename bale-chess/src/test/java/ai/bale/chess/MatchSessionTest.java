@@ -399,7 +399,7 @@ public class MatchSessionTest {
 
             ai.bale.chess.chess.GameServer server = new ai.bale.chess.chess.GameServer(
                     "g1", PlayerColor.BLACK, "Host", "Joiner");
-            JsonObject state = ai.bale.chess.protocol.SnapshotCodec.encode(server.snapshot());
+            JsonObject state = ai.bale.chess.protocol.SnapshotCodec.encodeForEnvelope(server.snapshot());
             channels[1].send(ProtocolCodec.encode(
                     new ProtocolMessage(1, MessageType.STATE, "g1", 9, state)));
             await("joiner adopts snapshot", 5000, () -> joinerEvents.snapshots.size() == 1);

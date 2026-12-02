@@ -690,9 +690,8 @@ public final class MatchSession implements AutoCloseable {
     private void publishState() throws IOException {
         server.chatCursor(Long.toString(chat.lastSeq()));
         GameSnapshot current = server.snapshot();
-        JsonObject payload = SnapshotCodec.encode(current);
-        // The envelope carries the game id; never duplicate it in the payload.
-        payload.remove("gameId");
+        // The envelope carries the game id; the payload never duplicates it.
+        JsonObject payload = SnapshotCodec.encodeForEnvelope(current);
         snapshot = current;
         if (current.gameOver()) {
             drawLocal = false;

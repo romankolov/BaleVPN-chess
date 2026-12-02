@@ -41,6 +41,10 @@ public class LoopbackFlowTest {
     }
 
     private static void move(MatchSession session, String uci, int ply) throws Exception {
+        // A real board only accepts a move once the position has caught up:
+        // the UI renders from the snapshot, so wait for the mover's ply first.
+        await("position before " + uci, 5_000,
+                () -> session.snapshot() != null && session.snapshot().ply() == ply - 1);
         session.move(uci).get(5, TimeUnit.SECONDS);
         await("move " + uci, 5_000,
                 () -> session.snapshot() != null && session.snapshot().ply() == ply);

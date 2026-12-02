@@ -59,6 +59,17 @@ public final class SnapshotCodec {
         return out;
     }
 
+    /** Snapshot payload for a `state` message.
+     *
+     *  The envelope already carries the game id, and {@link ProtocolCodec}
+     *  refuses payloads that redefine envelope fields, so this variant drops
+     *  the redundant key. */
+    public static JsonObject encodeForEnvelope(GameSnapshot snapshot) {
+        JsonObject out = encode(snapshot);
+        out.remove(GAME_ID);
+        return out;
+    }
+
     /** Decode an authoritative snapshot. The envelope supplies the game id;
      *  a payload that carries a different one is a protocol violation. */
     public static GameSnapshot decode(String gameId, JsonObject payload) throws ProtocolException {
