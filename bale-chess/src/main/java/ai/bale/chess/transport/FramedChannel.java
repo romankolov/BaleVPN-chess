@@ -42,7 +42,12 @@ public final class FramedChannel implements ReliableChannel {
 
     @Override public void send(byte[] payload) throws IOException {
         if (payload == null) throw new IOException("null payload");
-        byte[] frame = FrameCodec.encode(payload);
+        final byte[] frame;
+        try {
+            frame = FrameCodec.encode(payload);
+        } catch (ProtocolException ex) {
+            throw new IOException("invalid frame: " + ex.getMessage(), ex);
+        }
         synchronized (writeLock) {
             if (!open) throw new IOException("channel closed");
             stream.write(frame);

@@ -62,7 +62,7 @@ public final class LoopbackDemo {
                     () -> gameOver(white.snapshot()) && gameOver(black.snapshot()));
             System.out.println("Result: " + white.snapshot().winner() + " by "
                     + white.snapshot().reason());
-            System.out.println("PGN:\n" + black.match().pgn(LocalDate.now()).get(5, TimeUnit.SECONDS));
+            System.out.println("PGN:\n" + black.pgn(LocalDate.now()).get(5, TimeUnit.SECONDS));
 
             System.out.println("Bob offers a rematch; Alice accepts.");
             black.offerRematch().get(5, TimeUnit.SECONDS);
