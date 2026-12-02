@@ -25,6 +25,10 @@ public final class ResumeStore {
         Objects.requireNonNull(authenticatedPeer);Objects.requireNonNull(game);purge();
         if(!game.isGameOver()) games.put(game.gameId(),new Entry(authenticatedPeer,game,clock.getAsLong()));
     }
+    /** Removes any stored game with this id (e.g. it ended on the host). */
+    public synchronized void discard(String gameId) {
+        if (gameId != null) games.remove(gameId);
+    }
     public synchronized GameServer take(String authenticatedPeer,String gameId) {
         purge();Entry e=games.get(gameId);
         if(e==null || !e.peer.equals(authenticatedPeer) || e.game.isGameOver()) return null;

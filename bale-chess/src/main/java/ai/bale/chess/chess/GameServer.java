@@ -58,6 +58,12 @@ public final class GameServer {
     /** A defensive copy; callers cannot mutate the committed authoritative state. */
     public synchronized ChessGame game() { return game.copy(); }
 
+    /** Starting FEN of the current game (standard chess for v1). */
+    public synchronized String startFen() { return game.startFen(); }
+
+    /** PGN for the current position; call at game end for a finished score. */
+    public synchronized String pgn(java.time.LocalDate date) { return Pgn.export(snapshot(), date); }
+
     public synchronized void chatCursor(String chatCursor) {
         this.chatCursor = chatCursor == null ? "" : chatCursor;
     }

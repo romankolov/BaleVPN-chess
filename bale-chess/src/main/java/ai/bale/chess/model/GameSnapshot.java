@@ -41,9 +41,9 @@ public final class GameSnapshot {
         this.winner = winner == null ? Winner.NONE : winner;
         this.reason = reason;
         this.moveHistoryUci = Collections.unmodifiableList(
-                new ArrayList<>(moveHistoryUci == null ? List.of() : moveHistoryUci));
+                new ArrayList<>(moveHistoryUci == null ? java.util.Collections.<String>emptyList() : moveHistoryUci));
         this.stateHash = Objects.requireNonNull(stateHash, "stateHash");
-        this.chatCursor = chatCursor;
+        this.chatCursor = chatCursor == null ? "" : chatCursor;
         this.hostColor = Objects.requireNonNull(hostColor, "hostColor");
         this.whiteName = whiteName == null ? "" : whiteName;
         this.blackName = blackName == null ? "" : blackName;

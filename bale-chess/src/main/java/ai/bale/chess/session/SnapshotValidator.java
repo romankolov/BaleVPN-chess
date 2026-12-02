@@ -16,8 +16,20 @@ public final class SnapshotValidator {
         if (snapshot == null || localColor == null || snapshot.gameId() == null || snapshot.gameId().isEmpty()
                 || snapshot.hostColor() != localColor.opposite() || snapshot.moveHistoryUci() == null
                 || snapshot.fen() == null || snapshot.stateHash() == null || snapshot.turn() == null
-                || snapshot.winner() == null || snapshot.whiteName() == null || snapshot.blackName() == null)
+                || snapshot.winner() == null || snapshot.whiteName() == null || snapshot.blackName() == null
+                || snapshot.chatCursor() == null)
             throw new IllegalArgumentException("missing snapshot fields");
+        if (!snapshot.chatCursor().isEmpty()) {
+            if (snapshot.chatCursor().length() > 20) throw new IllegalArgumentException("bad chat cursor");
+            for (int i = 0; i < snapshot.chatCursor().length(); i++) {
+                if (!Character.isDigit(snapshot.chatCursor().charAt(i))) {
+                    throw new IllegalArgumentException("bad chat cursor");
+                }
+            }
+        }
+        if ((snapshot.lastMoveUci() == null) != snapshot.moveHistoryUci().isEmpty()) {
+            throw new IllegalArgumentException("last move does not match history");
+        }
         ChessGame game = new ChessGame();
         for (String move : snapshot.moveHistoryUci()) {
             if (game.status().gameOver()) throw new IllegalArgumentException("moves after automatic result");

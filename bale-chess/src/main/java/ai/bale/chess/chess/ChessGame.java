@@ -175,6 +175,22 @@ public final class ChessGame {
         }
     }
 
+    /** Initial position of this game (used by welcome messages). */
+    public String startFen() {
+        return initialFen;
+    }
+
+    /** SAN with move numbers, e.g. {@code 1. e4 e5 2. Nf3}. Display/PGN only. */
+    public String sanWithMoveNumbers() {
+        MoveList list = new MoveList(initialFen);
+        list.addAll(moves);
+        try {
+            return list.toSanWithMoveNumbers().trim();
+        } catch (MoveConversionException ex) {
+            return "";
+        }
+    }
+
     /** Automatic draw policy, matching chesslib's isDraw() semantics:
      *  threefold repetition and the fifty-move rule are applied without a
      *  player claim. Both peers run this identical code path via snapshots. */

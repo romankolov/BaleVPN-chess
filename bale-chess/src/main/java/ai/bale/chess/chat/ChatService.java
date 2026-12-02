@@ -27,6 +27,7 @@ public final class ChatService {
     private final ArrayDeque<ChatMessage> history = new ArrayDeque<>();
     private final Set<String> seenMsgIds = new LinkedHashSet<>();
     private long lastInboundSeq = 0;
+    private long lastSeq = 0;
     private double tokens = 5.0;
     private long lastRefillNanos;
 
@@ -69,6 +70,7 @@ public final class ChatService {
         String msgId = UUID.randomUUID().toString();
         try {
             long seq = sender.send(msgId, text);
+            lastSeq = Math.max(lastSeq, seq);
             ChatMessage message = new ChatMessage(msgId, localPeerId, text, seq,
                     clockMillis.getAsLong(), true);
             append(message);
@@ -87,12 +89,19 @@ public final class ChatService {
         String text = sanitize(rawText);
         if (text == null) return false;
         lastInboundSeq = seq;
+        lastSeq = Math.max(lastSeq, seq);
         remember(msgId);
         ChatMessage message = new ChatMessage(msgId, senderPeerId, text, seq,
                 timestampMillis <= 0 ? clockMillis.getAsLong() : timestampMillis, false);
         append(message);
         listener.onMessage(message);
         return true;
+    }
+
+    /** Highest session sequence assigned to a chat message seen so far. Used
+     *  as the advisory chat cursor in authoritative snapshots. */
+    public synchronized long lastSeq() {
+        return lastSeq;
     }
 
     public synchronized List<ChatMessage> history() {

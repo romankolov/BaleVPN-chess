@@ -35,3 +35,12 @@ tasks.test {
         exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
     }
 }
+
+// Runs two bale-chess instances over the in-memory loopback harness.
+// This is NOT a Bale connection: see docs/bale-chess-testing.md.
+tasks.register<JavaExec>("loopbackDemo") {
+    group = "verification"
+    description = "Two-instance loopback game (in-memory channels, not a Bale call)"
+    mainClass.set("ai.bale.chess.loopback.LoopbackDemo")
+    classpath = sourceSets["main"].runtimeClasspath
+}
