@@ -74,3 +74,150 @@ jobs:
             bale-chess/build/reports/tests/test
             build.log
           if-no-files-found: ignore
+
+  app-unit:
+    name: bale-chess-app unit tests (JVM)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: bale-vpn-android
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+      # The Android module's pure-Java presenters and the headless core are
+      # tested on the host JVM; no NDK/.so is needed, hence skipNative.
+      - name: Test presenters + core on the JVM
+        run: |
+          set +e
+          ./gradlew :bale-chess-app:testDebugUnitTest -Pbale.chess.skipNative \
+            --no-daemon --console=plain --continue 2>&1 | tee app-tests.log
+          status=${PIPESTATUS[0]}
+          if [ "$status" -ne 0 ]; then
+            grep -E "error:|FAILED|Caused by|Execution failed|^[^ ]+\.(java|kt):[0-9]+" app-tests.log \
+              | head -n 25 | while IFS= read -r line; do
+                  echo "::error::$(printf '%s' "$line" | cut -c1-900)"
+                done
+            exit "$status"
+          fi
+      - name: Summarise failing app tests as annotations
+        if: failure()
+        run: |
+          python3 - <<'PY'
+          import glob, xml.etree.ElementTree as ET
+          for path in glob.glob('bale-chess-app/build/test-results/testDebugUnitTest/*.xml'):
+              try:
+                  root = ET.parse(path).getroot()
+              except Exception:
+                  continue
+              for case in root.iter('testcase'):
+                  for kind in ('failure', 'error'):
+                      for node in case.iter(kind):
+                          message = (node.get('message') or '').replace('\n', ' ')
+                          text = (node.text or '').replace('\n', ' | ')
+                          print(f"::error::{case.get('classname')}.{case.get('name')}: {(message + ' || ' + text)[:900]}")
+          PY
+      - name: Upload app test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bale-chess-app-test-reports
+          path: |
+            bale-chess-app/build/reports/tests/testDebugUnitTest
+            app-tests.log
+          if-no-files-found: ignore
+
+  rust-app-stream:
+    name: Rust app stream (cargo check/test)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            lktunnel-rust/target
+            bale-vpn-android/rust/target
+          key: chess-rust-${{ runner.os }}-${{ hashFiles('lktunnel-rust/Cargo.lock', 'bale-vpn-android/rust/Cargo.lock') }}
+          restore-keys: chess-rust-${{ runner.os }}-
+      # Same code path the two peers use inside a call: raw ordered QUIC bytes
+      # plus loopback handshake/timeout/teardown coverage.
+      - name: Test the QUIC application stream
+        working-directory: lktunnel-rust
+        run: cargo test -p lktunnel --lib app_stream -- --nocapture
+      # Cross-check the merged JNI shim (including the chess app-stream and
+      # contact-metadata exports) for the Android target.
+      - name: Check the JNI shim for Android
+        working-directory: bale-vpn-android/rust
+        run: cargo check --target aarch64-linux-android -p lktunnel-jni
+
+  android-app:
+    name: bale-chess-app debug APK
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: bale-vpn-android
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned Android NDK
+        run: |
+          NDK_VERSION="28.0.13004108"
+          yes | "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$NDK_VERSION"
+          echo "ANDROID_NDK_HOME=$ANDROID_SDK_ROOT/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_ROOT=$ANDROID_SDK_ROOT/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ~/.cargo/bin
+            lktunnel-rust/target
+            bale-vpn-android/rust/target
+          key: chess-android-rust-${{ runner.os }}-${{ hashFiles('lktunnel-rust/Cargo.lock', 'bale-vpn-android/rust/Cargo.lock') }}
+          restore-keys: chess-android-rust-${{ runner.os }}-
+      - name: Install cargo-ndk
+        run: command -v cargo-ndk >/dev/null || cargo install cargo-ndk --locked
+      # Builds the JNI shim for all packaged ABIs and then the chess APK,
+      # which is the compile oracle for the Java/Kotlin UI as well.
+      - name: Assemble debug APK
+        run: |
+          set +e
+          ./gradlew :bale-chess-app:assembleDebug --no-daemon --console=plain --stacktrace 2>&1 | tee apk.log
+          status=${PIPESTATUS[0]}
+          if [ "$status" -ne 0 ]; then
+            grep -E "e: |error:|FAILED|Caused by|Execution failed|^[^ ]+\.(java|kt|rs):[0-9]+" apk.log \
+              | head -n 30 | while IFS= read -r line; do
+                  echo "::error::$(printf '%s' "$line" | cut -c1-900)"
+                done
+            exit "$status"
+          fi
+      - name: Upload debug APK
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bale-chess-debug-apk
+          path: bale-chess-app/build/outputs/apk/debug/*.apk
+          if-no-files-found: ignore
