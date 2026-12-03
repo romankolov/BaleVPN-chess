@@ -58,7 +58,12 @@ public final class AppContainer {
         void onMatchEnded(String reason);
         void onContactsChanged(List<InviteCandidate> invitable, List<Contact> all);
         void onContactsError(String code, String message);
+        /** Connection lifecycle for the top bar / retry affordance. */
+        void onConnectionState(Connection state, String detail);
     }
+
+    /** Connection lifecycle of the Bale session behind the app. */
+    public enum Connection { DISCONNECTED, CONNECTING, READY, FAILED }
 
     public static final class AuthStart {
         public final String transactionHash;
@@ -104,6 +109,10 @@ public final class AppContainer {
     private static final String PREFS = "bale_chess";
     private static final String TOKEN_KEY = "access_token";
     private static final long AUTH_TIMEOUT_SECONDS = 60;
+    private static final long CONNECT_TIMEOUT_SECONDS = 30;
+    /** WS handshake + LoadSelf can take a few seconds on a cold start. */
+    private static final long IDENTITY_TIMEOUT_MILLIS = 30_000;
+    private static final long IDENTITY_POLL_MILLIS = 250;
 
     private final Context app;
     private final SharedPreferences prefs;
@@ -123,7 +132,10 @@ public final class AppContainer {
     private volatile ChessSession session;
     private volatile NativeCallPort calls;
     private volatile ContactsService contacts;
-    private volatile boolean connecting;
+    private final Object connectLock = new Object();
+    private boolean connectInFlight;
+    private boolean retryRequested;
+    private volatile Connection connection = Connection.DISCONNECTED;
     private volatile String lastError = "";
 
     private AppContainer(Context app) {
@@ -147,9 +159,20 @@ public final class AppContainer {
 
     /** Connects the stored session (no-op with no token). Safe from any thread. */
     public void start() {
-        if (!hasStoredToken()) return;
+        if (!hasStoredToken()) {
+            post(listener -> listener.onConnectionState(Connection.DISCONNECTED, "Not signed in"));
+            return;
+        }
         work.execute(this::connectInternal);
     }
+
+    /** Re-runs the connect handshake (UI "Reconnect"). */
+    public void retryConnect() { work.execute(this::connectInternal); }
+
+    public Connection connection() { return connection; }
+
+    /** True once auth, signaling and the core session are all usable. */
+    public boolean isReady() { return user != null && signaling != 0L && session != null; }
 
     /** Reconnects after the process was backgrounded. */
     public void reconnect() {
@@ -196,7 +219,12 @@ public final class AppContainer {
             if (value == null) return AuthResult.failed("Could not reach Bale. Try again.");
             if (value.startsWith("AUTH:")) {
                 persistToken(value.substring("AUTH:".length()));
-                work.execute(this::connectInternal);
+                work.execute(() -> {
+                    // Start from a clean native instance: any previous one may
+                    // hold the old token's auth state.
+                    teardown();
+                    connectInternal();
+                });
                 return AuthResult.authenticated();
             }
             if (value.startsWith("NEEDS_SIGNUP:")) {
@@ -207,8 +235,10 @@ public final class AppContainer {
     }
 
     private void persistToken(String token) {
+        // commit() (not apply()) so the native token store sees the token on
+        // the very next read.
         prefs.edit().putString(TOKEN_KEY, Base64.encodeToString(
-                token.getBytes(StandardCharsets.UTF_8), Base64.NO_WRAP)).apply();
+                token.getBytes(StandardCharsets.UTF_8), Base64.NO_WRAP)).commit();
     }
 
     private String storedToken() {
@@ -234,7 +264,7 @@ public final class AppContainer {
                 }
             }
             teardown();
-            prefs.edit().remove(TOKEN_KEY).apply();
+            prefs.edit().remove(TOKEN_KEY).commit();
             post(listener -> listener.onAuthChanged(false));
         });
     }
@@ -259,9 +289,19 @@ public final class AppContainer {
 
     public void refreshContacts() {
         ContactsService live = contacts;
-        if (live == null) return;
+        if (live == null) {
+            // Session/contacts not built yet (still connecting or failed).
+            if (!isReady()) retryConnect();
+            return;
+        }
         work.execute(() -> {
-            live.refresh();
+            boolean ok = live.refresh();
+            if (!ok || live.allContacts("").isEmpty()) {
+                // One quick retry: the first gRPC-web call right after the
+                // handshake can fail transiently.
+                sleep(700);
+                live.refresh();
+            }
             if (!live.isExhausted()) live.loadMore();
         });
     }
@@ -269,43 +309,91 @@ public final class AppContainer {
     // ─── connection internals ───────────────────────────────────
 
     private void connectInternal() {
-        synchronized (this) {
-            if (connecting || isAuthenticated()) return;
-            connecting = true;
+        synchronized (connectLock) {
+            if (connectInFlight) {
+                // A login or a Retry arrived while the previous attempt was
+                // still running: queue exactly one more attempt.
+                retryRequested = true;
+                return;
+            }
+            connectInFlight = true;
         }
         try {
             if (storedToken().isEmpty()) {
+                setConnection(Connection.DISCONNECTED, "Not signed in");
                 post(listener -> listener.onAuthChanged(false));
                 return;
             }
             long handle = ensureSignaling();
             if (handle == 0L) {
-                fail("AUTH_REQUIRED", "Sign in to Bale first");
+                failConnection("Could not start the Bale client — tap Reconnect");
                 return;
             }
-            Boolean connected = awaitBoolean(BaleSignalingNative::nativeConnect, handle);
-            if (connected == null || !connected) {
-                fail("CONNECTION", "Could not connect to Bale");
+            setConnection(Connection.CONNECTING, "Connecting to Bale…");
+            Boolean requested = awaitBoolean(BaleSignalingNative::nativeConnect, handle,
+                    CONNECT_TIMEOUT_SECONDS);
+            if (requested == null || !requested) {
+                failConnection("Could not connect to Bale — check your connection");
                 return;
             }
-            String selfId = awaitString((h, cont) -> BaleSignalingNative.nativeWhoami(h, cont), handle);
-            if (selfId == null || selfId.isEmpty()) {
-                fail("AUTH_REQUIRED", "Bale session expired — sign in again");
+            AuthUser resolved = awaitIdentity(handle);
+            if (resolved == null) {
+                // The WS "self" record is only cached after the handshake +
+                // LoadSelf round-trip, so a null here is a *pending* session,
+                // not an expired token. Only onAuthExpired() may log the user
+                // out, and it clears the stored token first.
+                failConnection("Bale has not confirmed the session yet — tap Reconnect");
                 return;
             }
-            String displayName = awaitString(
-                    (h, cont) -> BaleSignalingNative.nativeFetchDisplayName(h, selfId, cont), handle);
-            AuthUser resolved = new AuthUser(selfId, displayName == null ? "" : displayName);
             user = resolved;
             buildCore(handle, resolved);
+            if (session == null) {
+                // buildCore failed (e.g. native call transport unavailable).
+                failConnection(lastError.isEmpty()
+                        ? "Chess transport unavailable — tap Reconnect" : lastError);
+                return;
+            }
+            String detail = resolved.displayName().isEmpty()
+                    ? "Signed in" : "Signed in as " + resolved.displayName();
+            setConnection(Connection.READY, detail);
             post(listener -> listener.onAuthChanged(true));
             refreshContacts();
         } catch (Exception | LinkageError failure) {
-            fail("CONNECTION", messageOf(failure instanceof LinkageError
+            failConnection(messageOf(failure instanceof LinkageError
                     ? new IllegalStateException("Native transport unavailable") : failure));
         } finally {
-            connecting = false;
+            boolean again;
+            synchronized (connectLock) {
+                connectInFlight = false;
+                again = retryRequested;
+                retryRequested = false;
+            }
+            if (again) work.execute(this::connectInternal);
         }
+    }
+
+    /** Waits for the call-independent identity: WS up + self record cached. */
+    private AuthUser awaitIdentity(long handle) {
+        long deadline = System.currentTimeMillis() + IDENTITY_TIMEOUT_MILLIS;
+        boolean sawConnected = false;
+        while (System.currentTimeMillis() < deadline) {
+            if (BaleSignalingNative.nativeIsConnected(handle)) sawConnected = true;
+            String selfId = awaitString(
+                    (h, cont) -> BaleSignalingNative.nativeWhoami(h, cont), handle, 10);
+            if (selfId != null && !selfId.isEmpty()) {
+                String name = awaitString(
+                        (h, cont) -> BaleSignalingNative.nativeFetchDisplayName(h, selfId, cont),
+                        handle, 10);
+                return new AuthUser(selfId, name == null ? "" : name);
+            }
+            if (!sawConnected && !BaleSignalingNative.nativeIsAttemptingConnect(handle)
+                    && !BaleSignalingNative.nativeIsConnectRequested(handle)) {
+                // The run loop gave up (bad token / network). Stop early.
+                return null;
+            }
+            sleep(250);
+        }
+        return null;
     }
 
     private synchronized long ensureSignaling() {
@@ -318,15 +406,20 @@ public final class AppContainer {
 
             @Override public void save(byte[] bytes) {
                 if (bytes == null) return;
-                prefs.edit().putString(TOKEN_KEY, Base64.encodeToString(bytes, Base64.NO_WRAP)).apply();
+                prefs.edit()
+                        .putString(TOKEN_KEY, Base64.encodeToString(bytes, Base64.NO_WRAP))
+                        .commit();
             }
 
-            @Override public void clear() { prefs.edit().remove(TOKEN_KEY).apply(); }
+            @Override public void clear() { prefs.edit().remove(TOKEN_KEY).commit(); }
         };
         BaleSignalingNative.SignalingObserver observer = new BaleSignalingNative.SignalingObserver() {
             @Override public void onAuthExpired() {
+                // The only path that invalidates a stored session: Bale said the
+                // token is no longer valid. Drop it so the UI goes to sign-in.
                 user = null;
-                prefs.edit().remove(TOKEN_KEY).apply();
+                prefs.edit().remove(TOKEN_KEY).commit();
+                setConnection(Connection.DISCONNECTED, "Session expired — sign in again");
                 post(listener -> listener.onAuthChanged(false));
             }
 
@@ -435,6 +528,7 @@ public final class AppContainer {
 
     private void teardown() {
         ChessSession active = session;
+        NativeCallPort activeCalls = calls;
         session = null;
         calls = null;
         contacts = null;
@@ -446,11 +540,19 @@ public final class AppContainer {
                 // Already closed.
             }
         }
+        if (activeCalls != null) {
+            try {
+                activeCalls.close();
+            } catch (RuntimeException ignored) {
+                // Already closed.
+            }
+        }
         if (signaling != 0L) {
             BaleSignalingNative.nativeDestroy(signaling);
             signaling = 0L;
         }
         lastGameByPeer.clear();
+        setConnection(Connection.DISCONNECTED, "Not signed in");
     }
 
     // ─── helpers ────────────────────────────────────────────────
@@ -459,11 +561,15 @@ public final class AppContainer {
         void call(long handle, ai.bale.proxy.NativeContinuation<String> continuation);
     }
 
-    private Boolean awaitBoolean(BooleanCall call, long handle) {
+    private Boolean awaitBoolean(BooleanCall call, long handle, long timeoutSeconds) {
         CompletableFuture<Boolean> future = new CompletableFuture<>();
-        call.call(handle, NativeAwait.continuation(future));
         try {
-            return future.get(30, TimeUnit.SECONDS);
+            call.call(handle, NativeAwait.continuation(future));
+        } catch (RuntimeException | LinkageError failure) {
+            return null;
+        }
+        try {
+            return future.get(timeoutSeconds, TimeUnit.SECONDS);
         } catch (Exception failure) {
             return null;
         }
@@ -473,13 +579,36 @@ public final class AppContainer {
         void call(long handle, ai.bale.proxy.NativeContinuation<Boolean> continuation);
     }
 
-    private String awaitString(StringCall call, long handle) {
+    private String awaitString(StringCall call, long handle, long timeoutSeconds) {
         CompletableFuture<String> future = new CompletableFuture<>();
-        call.call(handle, NativeAwait.continuation(future));
         try {
-            return future.get(30, TimeUnit.SECONDS);
+            call.call(handle, NativeAwait.continuation(future));
+        } catch (RuntimeException | LinkageError failure) {
+            return null;
+        }
+        try {
+            return future.get(timeoutSeconds, TimeUnit.SECONDS);
         } catch (Exception failure) {
             return null;
+        }
+    }
+
+    private void setConnection(Connection state, String detail) {
+        connection = state;
+        post(listener -> listener.onConnectionState(state, detail));
+    }
+
+    private void failConnection(String message) {
+        lastError = message == null ? "Connection failed" : message;
+        connection = Connection.FAILED;
+        post(listener -> listener.onConnectionState(Connection.FAILED, lastError));
+    }
+
+    private static void sleep(long millis) {
+        try {
+            Thread.sleep(millis);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
         }
     }
 

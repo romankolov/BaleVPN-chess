@@ -55,7 +55,11 @@ public final class NativeCallPort implements CallPort,AutoCloseable {
         if(closed) return PlaceCallResult.TRANSPORT;
         outgoingPeer=peerId;
         CompletableFuture<Integer> result=new CompletableFuture<>();
-        LkManagerNative.nativePlaceCall(client,peerId,NativeAwait.continuation(result));
+        try {
+            LkManagerNative.nativePlaceCall(client,peerId,NativeAwait.continuation(result));
+        } catch (RuntimeException | LinkageError failure) {
+            return PlaceCallResult.TRANSPORT;
+        }
         int code;
         try {code=result.get(60,TimeUnit.SECONDS);}
         catch(Exception failure) {discardCall(peerId);throw failure;}
@@ -77,7 +81,7 @@ public final class NativeCallPort implements CallPort,AutoCloseable {
         if(previous!=null){next.tunnel.close();return;}
         try {io.execute(()->{
             try {next.ready(NativeAppStream.open(handle,30_000));}
-            catch(Exception ex){next.finish("application channel failed");if(!closed)nativeDiscard(signaling,client,peer);}
+            catch(Exception | LinkageError ex){next.finish("application channel failed");if(!closed)nativeDiscard(signaling,client,peer);}
         });} catch(java.util.concurrent.RejectedExecutionException ex){next.finish("closed");}
     }
     private void terminal(String peer,String reason) {

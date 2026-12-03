@@ -5,6 +5,7 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 import ai.bale.chess.contacts.Callability;
+import ai.bale.chess.contacts.Contact;
 import ai.bale.chess.contacts.ContactSource;
 import ai.bale.chess.contacts.ContactsService;
 import ai.bale.chess.contacts.EntityKind;
@@ -175,6 +176,40 @@ public final class ContactsPresenterTest {
         assertTrue(view.status.contains("Loading"));
         presenter.refresh();
         assertEquals(Collections.singletonList("refresh"), actions.calls);
+    }
+
+    @Test
+    public void connectionHintAndErrorsAreVisible() {
+        Actions actions = new Actions();
+        View view = new View();
+        ContactsPresenter presenter = new ContactsPresenter(actions, view);
+
+        presenter.setHint("Connecting to Bale…");
+        assertEquals("Connecting to Bale…", view.status);
+
+        presenter.onError("CONTACTS_UNAVAILABLE", null);
+        assertTrue(view.status.contains("Contacts unavailable"));
+        assertTrue(view.status.contains("pull down to retry"));
+        assertEquals("Contacts unavailable", presenter.lastError());
+
+        presenter.clearError();
+        presenter.setHint("");
+        presenter.setContacts(Collections.<Contact>emptyList());
+        assertTrue(view.status.contains("No Bale contacts yet"));
+        assertTrue(presenter.hasLoaded());
+    }
+
+    @Test
+    public void unknownContactsAreListedButNeverInvitable() {
+        ContactsService service = service(Collections.singletonList(
+                new ContactSource.RawContact("mystery", "", EntityKind.UNKNOWN, false,
+                        Callability.UNKNOWN, null)));
+        ContactsPresenter presenter = presenter(service);
+        List<ContactsPresenter.Row> rows = presenter.rows();
+        assertEquals(1, rows.size()); // listed, but greyed out
+        assertFalse(rows.get(0).inviteEnabled);
+        assertTrue(rows.get(0).detail.contains("Unknown entity"));
+        assertTrue(service.list("").isEmpty());
     }
 
     private static ContactsPresenter.Row row(List<ContactsPresenter.Row> rows, String peerId) {

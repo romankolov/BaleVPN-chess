@@ -35,8 +35,14 @@ public final class NativeContactSource implements ContactSource {
     @Override
     public Page fetch(String cursor, int limit) throws Exception {
         CompletableFuture<NativeContactEntryPage> future = new CompletableFuture<>();
-        BaleSignalingNative.nativeListContactEntries(signalingHandle, null, cursor, limit,
-                NativeAwait.continuation(future));
+        try {
+            BaleSignalingNative.nativeListContactEntries(signalingHandle, null, cursor, limit,
+                    NativeAwait.continuation(future));
+        } catch (RuntimeException | LinkageError failure) {
+            // A missing/older .so must surface as a load failure, not a silent
+            // empty contact list.
+            throw new IOException("native contacts unavailable", failure);
+        }
         NativeContactEntryPage page = future.get(TIMEOUT_SECONDS, TimeUnit.SECONDS);
         if (page == null) throw new IOException("contacts unavailable");
         List<RawContact> rows = new ArrayList<>();

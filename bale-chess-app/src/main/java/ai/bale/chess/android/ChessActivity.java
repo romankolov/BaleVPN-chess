@@ -22,6 +22,7 @@ import android.widget.Toast;
 
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout;
 
+import ai.bale.chess.android.AppContainer.Connection;
 import ai.bale.chess.android.ui.ContactsPresenter;
 import ai.bale.chess.android.ui.GamePresenter;
 import ai.bale.chess.chat.ChatMessage;
@@ -77,6 +78,7 @@ public final class ChessActivity extends Activity implements
     private LinearLayout contactRows;
     private TextView contactsStatus;
     private Button loadMoreButton;
+    private Button reconnectButton;
 
     // game
     private ChessBoardView board;
@@ -111,11 +113,11 @@ public final class ChessActivity extends Activity implements
             showContacts();
         } else if (app.hasStoredToken()) {
             showContacts();
-            setTopStatus("Connecting to Bale…");
             app.start();
         } else {
             showLogin();
         }
+        onConnectionState(app.connection(), "");
         requestNotificationPermission();
     }
 
@@ -251,6 +253,19 @@ public final class ChessActivity extends Activity implements
         title.setTypeface(Typeface.DEFAULT_BOLD);
         header.addView(title, new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        reconnectButton = new Button(this);
+        reconnectButton.setText("Reconnect");
+        reconnectButton.setVisibility(View.GONE);
+        reconnectButton.setOnClickListener(v -> {
+            if (contactsUi != null) {
+                contactsUi.clearError();
+                contactsUi.setHint("Connecting to Bale…");
+            }
+            setTopStatus("Connecting to Bale…");
+            app.retryConnect();
+        });
+        header.addView(reconnectButton);
 
         Button signOut = new Button(this);
         signOut.setText("Sign out");
@@ -417,13 +432,28 @@ public final class ChessActivity extends Activity implements
         gameScreen.setVisibility(View.GONE);
         contactsScreen.setVisibility(View.VISIBLE);
         String name = app.selfDisplayName();
-        setTopStatus(app.isAuthenticated()
-                ? "Signed in" + (name.isEmpty() ? "" : " as " + name)
-                : "Connecting to Bale…");
+        if (app.isReady()) {
+            setTopStatus("Signed in" + (name.isEmpty() ? "" : " as " + name));
+        }
+        if (contactsUi == null) return;
         ContactsService live = app.contacts();
-        if (live != null && contactsUi != null) {
-            contactsUi.setContacts(live.allContacts(""));
-            contactsUi.onSessionState(sessionState(), "");
+        contactsUi.setContacts(live == null
+                ? java.util.Collections.emptyList() : live.allContacts(""));
+        contactsUi.onSessionState(sessionState(), "");
+        switch (app.connection()) {
+            case READY:
+                contactsUi.setHint("");
+                break;
+            case CONNECTING:
+                contactsUi.setHint("Connecting to Bale…");
+                break;
+            case FAILED:
+                contactsUi.setHint(app.lastError().isEmpty()
+                        ? "Not connected — tap Reconnect" : app.lastError());
+                break;
+            default:
+                contactsUi.setHint("Not signed in");
+                break;
         }
     }
 
@@ -576,7 +606,38 @@ public final class ChessActivity extends Activity implements
             showContacts();
             app.refreshContacts();
         } else {
-            showLogin();
+            // Only leave the contacts screen when there is genuinely no stored
+            // session left (onAuthExpired clears it). A transient failure keeps
+            // the user on the contacts screen with a Reconnect button.
+            if (!app.hasStoredToken()) showLogin();
+            showContacts();
+        }
+    }
+
+    @Override
+    public void onConnectionState(Connection state, String detail) {
+        boolean hasDetail = detail != null && !detail.isEmpty();
+        if (hasDetail) setTopStatus(detail);
+        if (reconnectButton != null) {
+            reconnectButton.setVisibility(state == Connection.READY || state == Connection.CONNECTING
+                    ? View.GONE : View.VISIBLE);
+        }
+        if (contactsUi != null) {
+            switch (state) {
+                case READY:
+                    contactsUi.clearError();
+                    contactsUi.setHint("");
+                    break;
+                case CONNECTING:
+                    contactsUi.setHint("Connecting to Bale…");
+                    break;
+                case FAILED:
+                    contactsUi.setHint(hasDetail ? detail : "Not connected — tap Reconnect");
+                    break;
+                default:
+                    contactsUi.setHint("Not signed in");
+                    break;
+            }
         }
     }
 
@@ -727,7 +788,15 @@ public final class ChessActivity extends Activity implements
         contactRows.removeAllViews();
         if (rows.isEmpty()) {
             TextView empty = new TextView(this);
-            empty.setText("No contacts match. Only callable Bale players can be invited.");
+            String text;
+            if (contactsUi == null) {
+                text = "No contacts loaded yet.";
+            } else if (!contactsUi.query().trim().isEmpty()) {
+                text = "No contacts match \"" + contactsUi.query().trim() + "\".";
+            } else {
+                text = contactsUi.statusLine();
+            }
+            empty.setText(text);
             empty.setPadding(dp(8), dp(16), dp(8), dp(8));
             contactRows.addView(empty);
             return;

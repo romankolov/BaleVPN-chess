@@ -121,6 +121,23 @@ String pgn = match.pgn(LocalDate.now()).get();
 All core methods return `CompletableFuture`s and callbacks arrive on the core's
 worker threads; the Android container re-dispatches them to the main thread.
 
+## Troubleshooting sign-in and contacts
+
+The app distinguishes a *pending* session from an *expired* one; only the latter
+logs you out.
+
+| message | meaning | what to do |
+|---------|---------|------------|
+| `Session expired — sign in again` | Bale rejected the stored token (`onAuthExpired`) | sign in again; the token has been cleared |
+| `Bale has not confirmed the session yet — tap Reconnect` | the WebSocket handshake / self record is not ready yet (this is *not* an expiry) | check the network and tap **Reconnect** |
+| `Could not connect to Bale — check your connection` | `connect()` failed | check the network and tap **Reconnect** |
+| `Contacts unavailable — pull down to retry` | the contacts RPC failed | pull to refresh / tap **Reconnect** |
+| `No Bale contacts yet…` | the fetch succeeded but the account has no callable contacts | add contacts in the Bale app, then refresh |
+
+Note that `whoami()` is a *cached* read populated by the handshake's `LoadSelf`
+round-trip, so the app polls it for up to 30 s instead of treating the first
+empty answer as an expired token.
+
 ## Scope and limitations
 
 * v1 is standard chess only (no Chess960, no variants, no clocks).

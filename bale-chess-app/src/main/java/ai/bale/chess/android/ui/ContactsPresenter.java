@@ -62,6 +62,8 @@ public final class ContactsPresenter {
     private String invitedPeerId = "";
     private ChessSession.State sessionState = ChessSession.State.IDLE;
     private String lastError = "";
+    private String hint = "";
+    private boolean loaded;
 
     public ContactsPresenter(Actions actions, View view) {
         if (actions == null) throw new IllegalArgumentException("actions required");
@@ -69,11 +71,20 @@ public final class ContactsPresenter {
         this.actions = actions;
         this.view = view;
         this.contacts = new ArrayList<>();
+        render();
+    }
+
+    /** Connection hint shown instead of the counters while connecting. */
+    public void setHint(String hint) {
+        this.hint = hint == null ? "" : hint;
+        render();
     }
 
     /** Called with the core's classified rows (never raw wire data). */
     public void setContacts(List<Contact> contacts) {
         this.contacts = contacts == null ? new ArrayList<>() : new ArrayList<>(contacts);
+        if (!this.contacts.isEmpty()) lastError = "";
+        loaded = true;
         render();
     }
 
@@ -93,15 +104,22 @@ public final class ContactsPresenter {
     }
 
     public void onError(String code, String message) {
-        lastError = message == null || message.isEmpty() ? code : message;
+        lastError = describe(code, message);
         busy = false;
         view.showError(lastError);
+        render();
+    }
+
+    /** Clears a stale error, e.g. when a new connection attempt starts. */
+    public void clearError() {
+        lastError = "";
         render();
     }
 
     public void refresh() {
         if (busy) return;
         busy = true;
+        lastError = "";
         render();
         actions.refresh(() -> {
             busy = false;
@@ -156,12 +174,20 @@ public final class ContactsPresenter {
     }
 
     public boolean isBusy() { return busy; }
+    public boolean hasLoaded() { return loaded; }
+    public String hint() { return hint; }
     public String query() { return query; }
     public String lastError() { return lastError; }
     public String invitingPeerId() { return invitedPeerId; }
 
     public String statusLine() {
         if (busy) return "Loading contacts…";
+        if (!lastError.isEmpty()) return lastError + " — pull down to retry";
+        if (!hint.isEmpty()) return hint;
+        if (loaded && contacts.isEmpty()) {
+            return "No Bale contacts yet. Only callable players can be invited — "
+                    + "add contacts in the Bale app, then pull down to refresh.";
+        }
         int invitable = 0;
         for (Contact contact : contacts) if (contact.isInvitable()) invitable++;
         String base = invitable == 1 ? "1 player available" : invitable + " players available";
@@ -193,6 +219,12 @@ public final class ContactsPresenter {
     private void render() {
         view.renderRows(rows());
         view.renderStatus(statusLine(), busy, canLoadMore, !invitedPeerId.isEmpty());
+    }
+
+    private static String describe(String code, String message) {
+        if (message != null && !message.isEmpty()) return message;
+        if ("CONTACTS_UNAVAILABLE".equals(code)) return "Contacts unavailable";
+        return code == null || code.isEmpty() ? "Could not load contacts" : code;
     }
 
     private static boolean matches(Contact contact, String needle) {
