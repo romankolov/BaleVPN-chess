@@ -3,6 +3,9 @@ package ai.bale.chess.android;
 import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
 import android.content.pm.PackageManager;
 import android.graphics.Typeface;
 import android.os.Build;
@@ -119,6 +122,47 @@ public final class ChessActivity extends Activity implements
         }
         onConnectionState(app.connection(), "");
         requestNotificationPermission();
+        showLastCrashIfAny();
+    }
+
+    /**
+     * Shows the trace recorded by {@link CrashLog} on the previous launch so a
+     * device-side crash can be reported without an adb session.
+     */
+    private void showLastCrashIfAny() {
+        final String trace = CrashLog.read(this);
+        if (trace.isEmpty()) return;
+        final TextView body = new TextView(this);
+        body.setText(trace);
+        body.setTextSize(10f);
+        body.setTypeface(Typeface.MONOSPACE);
+        body.setTextIsSelectable(true);
+        int pad = dp(12);
+        body.setPadding(pad, pad, pad, pad);
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(body);
+
+        new AlertDialog.Builder(this)
+                .setTitle("Previous launch crashed")
+                .setView(scroll)
+                .setPositiveButton("Copy", (dialog, which) -> {
+                    copyToClipboard(trace);
+                    CrashLog.clear(this);
+                    toast("Crash report copied");
+                })
+                .setNegativeButton("Close", (dialog, which) -> {
+                    // Keep the file so it can still be copied after the next
+                    // launch; tap the title again if needed.
+                    toast("Crash report kept — reopen the app to copy it");
+                })
+                .setNeutralButton("Open app", null)
+                .show();
+        setTopStatus("Previous launch crashed — open the report from the dialog");
+    }
+
+    private void copyToClipboard(String text) {
+        ClipboardManager clipboard = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+        if (clipboard != null) clipboard.setPrimaryClip(ClipData.newPlainText("Bale Chess crash", text));
     }
 
     @Override

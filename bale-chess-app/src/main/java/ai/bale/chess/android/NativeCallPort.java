@@ -34,10 +34,18 @@ public final class NativeCallPort implements CallPort,AutoCloseable {
             if(server!=0)LkManagerNative.nativeServerDestroy(server);
             throw new IllegalStateException("native call manager initialization failed");
         }
+        // These callbacks arrive on native threads: an exception escaping into
+        // JNI aborts the process, so every body is contained.
         LkManagerNative.SessionListener nativeListener=new LkManagerNative.SessionListener() {
-            public void onConnected(String peerId,long tunnelHandle){begin(peerId,tunnelHandle);}
-            public void onDisconnected(String peerId){terminal(peerId,"disconnected");}
-            public void onFailed(String peerId){terminal(peerId,"failed");}
+            public void onConnected(String peerId,long tunnelHandle){
+                try {begin(peerId,tunnelHandle);} catch(Throwable t){CrashLog.record(t,"call-connected");}
+            }
+            public void onDisconnected(String peerId){
+                try {terminal(peerId,"disconnected");} catch(Throwable t){CrashLog.record(t,"call-disconnected");}
+            }
+            public void onFailed(String peerId){
+                try {terminal(peerId,"failed");} catch(Throwable t){CrashLog.record(t,"call-failed");}
+            }
         };
         if(!LkManagerNative.nativeClientSubscribe(client,nativeListener) || !LkManagerNative.nativeServerSubscribe(server,nativeListener)) {
             close();throw new IllegalStateException("native event subscription failed");

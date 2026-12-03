@@ -400,21 +400,37 @@ public final class AppContainer {
         if (signaling != 0L) return signaling;
         BaleSignalingNative.JavaTokenStore store = new BaleSignalingNative.JavaTokenStore() {
             @Override public byte[] load() {
-                String token = storedToken();
-                return token.isEmpty() ? null : token.getBytes(StandardCharsets.UTF_8);
+                try {
+                    String token = storedToken();
+                    return token.isEmpty() ? null : token.getBytes(StandardCharsets.UTF_8);
+                } catch (Throwable failure) {
+                    CrashLog.record(failure, "token-load");
+                    return null;
+                }
             }
 
             @Override public void save(byte[] bytes) {
-                if (bytes == null) return;
-                prefs.edit()
-                        .putString(TOKEN_KEY, Base64.encodeToString(bytes, Base64.NO_WRAP))
-                        .commit();
+                try {
+                    if (bytes == null) return;
+                    prefs.edit()
+                            .putString(TOKEN_KEY, Base64.encodeToString(bytes, Base64.NO_WRAP))
+                            .commit();
+                } catch (Throwable failure) {
+                    CrashLog.record(failure, "token-save");
+                }
             }
 
-            @Override public void clear() { prefs.edit().remove(TOKEN_KEY).commit(); }
+            @Override public void clear() {
+                try {
+                    prefs.edit().remove(TOKEN_KEY).commit();
+                } catch (Throwable failure) {
+                    CrashLog.record(failure, "token-clear");
+                }
+            }
         };
         BaleSignalingNative.SignalingObserver observer = new BaleSignalingNative.SignalingObserver() {
             @Override public void onAuthExpired() {
+              try {
                 // The only path that invalidates a stored session: Bale said the
                 // token is no longer valid. Drop it so the UI goes to sign-in.
                 user = null;
@@ -424,17 +440,30 @@ public final class AppContainer {
                 // Tear down off the callback thread: destroying the native
                 // handle from inside its own dispatch could deadlock.
                 work.execute(AppContainer.this::teardown);
+              } catch (Throwable failure) {
+                CrashLog.record(failure, "auth-expired");
+              }
             }
 
             @Override public void onProtocolObsolete() {
-                fail("PROTOCOL_OBSOLETE", "This Bale version is not supported");
+                try {
+                    fail("PROTOCOL_OBSOLETE", "This Bale version is not supported");
+                } catch (Throwable failure) {
+                    CrashLog.record(failure, "protocol-obsolete");
+                }
             }
 
             @Override public void onCallEnded(String peerId, int endReasonCode) {
                 // ChessSession owns per-call state; nothing to do here.
             }
 
-            @Override public void onContactsChanged() { refreshContacts(); }
+            @Override public void onContactsChanged() {
+                try {
+                    refreshContacts();
+                } catch (Throwable failure) {
+                    CrashLog.record(failure, "contacts-changed");
+                }
+            }
         };
         signaling = BaleSignalingNative.nativeCreate(store, observer);
         return signaling;
@@ -632,8 +661,10 @@ public final class AppContainer {
             if (listener != null) {
                 try {
                     action.accept(listener);
-                } catch (RuntimeException ignored) {
-                    // A dead activity must not break the session.
+                } catch (Throwable failure) {
+                    // A dead activity or a UI bug must not kill the process;
+                    // it is recorded for the next launch instead.
+                    CrashLog.record(failure, "ui-callback");
                 }
             }
         });

@@ -11,6 +11,9 @@ public final class ChessApplication extends Application {
     @Override
     public void onCreate() {
         super.onCreate();
+        // Record crashes before anything else starts, so a failure during
+        // startup is visible on the next launch.
+        CrashLog.install(this);
         // Connects with the stored Bale session, if any, on a worker thread.
         AppContainer.get(this).start();
     }

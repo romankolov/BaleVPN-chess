@@ -661,13 +661,12 @@ fn marshal_contact_entry_page(
     };
     let entry_cls = <&JClass>::from(entry_cls_ref.as_obj());
     let page_cls  = <&JClass>::from(page_cls_ref.as_obj());
-    let entry_arr_cls = match env.find_class("ai/bale/proxy/bale/NativeContactEntry") {
-        Ok(class) => class,
-        Err(_) => return std::ptr::null_mut(),
-    };
+    // Use the class GlobalRef cached in `JNI_OnLoad`: `FindClass` on a
+    // runtime-attached native thread resolves against the system class loader
+    // and cannot see app classes (and leaves a pending exception behind).
     let entries_arr = match env.new_object_array(
         page.entries.len() as i32,
-        entry_arr_cls,
+        entry_cls,
         JObject::null(),
     ) {
         Ok(array) => array,
