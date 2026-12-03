@@ -200,6 +200,13 @@ public final class ContactsPresenterTest {
     }
 
     @Test
+    public void emptyListBeforeTheFirstLoadSaysLoading() {
+        ContactsPresenter presenter = new ContactsPresenter(new Actions(), new View());
+        assertTrue(presenter.statusLine().contains("Loading"));
+        assertFalse(presenter.hasLoaded());
+    }
+
+    @Test
     public void unknownContactsAreListedButNeverInvitable() {
         ContactsService service = service(Collections.singletonList(
                 new ContactSource.RawContact("mystery", "", EntityKind.UNKNOWN, false,

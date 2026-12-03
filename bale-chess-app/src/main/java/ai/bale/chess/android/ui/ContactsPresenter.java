@@ -184,6 +184,7 @@ public final class ContactsPresenter {
         if (busy) return "Loading contacts…";
         if (!lastError.isEmpty()) return lastError + " — pull down to retry";
         if (!hint.isEmpty()) return hint;
+        if (!loaded) return "Loading contacts…";
         if (loaded && contacts.isEmpty()) {
             return "No Bale contacts yet. Only callable players can be invited — "
                     + "add contacts in the Bale app, then pull down to refresh.";
