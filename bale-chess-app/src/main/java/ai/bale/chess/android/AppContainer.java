@@ -421,6 +421,9 @@ public final class AppContainer {
                 prefs.edit().remove(TOKEN_KEY).commit();
                 setConnection(Connection.DISCONNECTED, "Session expired — sign in again");
                 post(listener -> listener.onAuthChanged(false));
+                // Tear down off the callback thread: destroying the native
+                // handle from inside its own dispatch could deadlock.
+                work.execute(AppContainer.this::teardown);
             }
 
             @Override public void onProtocolObsolete() {

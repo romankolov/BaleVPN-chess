@@ -605,12 +605,13 @@ public final class ChessActivity extends Activity implements
         if (authenticated) {
             showContacts();
             app.refreshContacts();
+        } else if (app.hasStoredToken()) {
+            // Transient failure: stay on contacts with a Reconnect button.
+            showContacts();
         } else {
             // Only leave the contacts screen when there is genuinely no stored
-            // session left (onAuthExpired clears it). A transient failure keeps
-            // the user on the contacts screen with a Reconnect button.
-            if (!app.hasStoredToken()) showLogin();
-            showContacts();
+            // session left (onAuthExpired clears the token first).
+            showLogin();
         }
     }
 
@@ -851,7 +852,13 @@ public final class ChessActivity extends Activity implements
     public void refresh(Runnable done) {
         runInBackground(() -> {
             ContactsService live = app.contacts();
-            if (live != null) live.refresh();
+            if (live == null) {
+                // Pull-to-refresh doubles as a reconnect when the session is
+                // not ready yet.
+                app.retryConnect();
+            } else {
+                live.refresh();
+            }
             runOnUiThread(() -> {
                 if (live != null && contactsUi != null) contactsUi.setContacts(live.allContacts(""));
                 done.run();
