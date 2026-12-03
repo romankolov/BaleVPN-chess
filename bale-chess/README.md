@@ -138,6 +138,26 @@ Note that `whoami()` is a *cached* read populated by the handshake's `LoadSelf`
 round-trip, so the app polls it for up to 30 s instead of treating the first
 empty answer as an expired token.
 
+## Diagnosing a crash
+
+`CrashLog` installs a process-wide `UncaughtExceptionHandler` first thing in
+`ChessApplication.onCreate`, chains to the previous handler (so the system
+dialog and the Play Store report still work) and writes the trace of an
+uncaught exception to `filesDir/last-crash.txt` (8 KB cap, no user content — a
+timestamp, the tag of the thread and the stack trace). The next launch shows it
+in a dialog with a **Copy** button; the same text is logged under the logcat tag
+`BaleChess`.
+
+* If the app dies again, reopen it and press **Copy** in the dialog, or run
+  `adb logcat -d -b crash` on the device.
+* Nothing in the app may let a `Throwable` escape a Java/Kotlin method that Rust
+  invokes through JNI: an exception crossing the boundary from a JNI call made on
+  a runtime-attached native thread aborts the process instead of being thrown.
+  `NativeCallPort`'s `SessionListener` callbacks, the container's UI dispatch and
+  the token-store calls are therefore fully contained, and native-only class
+  lookups use the `GlobalRef` cached in `JNI_OnLoad` (`FindClass` cannot resolve
+  app classes from a native thread).
+
 ## Scope and limitations
 
 * v1 is standard chess only (no Chess960, no variants, no clocks).
